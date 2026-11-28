@@ -31,6 +31,10 @@ import {
   extractModelIdsFromResponse,
   normalizeBaseUrl,
 } from '../src/api-client.js';
+import {
+  compareSemver,
+  detectExtensionFolderName,
+} from '../src/updater.js';
 
 // 1. EJS & safe slot substitution ($& / $1 hazard check)
 const ejsOut = renderEjs('玩家：<%- userName %>，结果=<%= 1 + 2 %>', { userName: '林雾' });
@@ -329,12 +333,28 @@ const coreChatB = [
 assert.equal(mergeDirectiveIntoCoreChat(coreChatB, '【导演规划】节拍1', { templateIncludesSlot8: false }), true);
 assert.equal(coreChatB[0].mes, '我推开门\n\n【导演规划】节拍1');
 
-// 6. Open-source hygiene guards (no swallowed DOM tags, no local machine drive paths)
+// 5d. Updater semver comparison & folder detection
+assert.equal(compareSemver('1.3.5', '1.3.4'), 1);
+assert.equal(compareSemver('1.3.5', '1.3.5'), 0);
+assert.equal(compareSemver('1.3.4', '1.3.5'), -1);
+assert.equal(compareSemver('2.0.0', '1.9.9'), 1);
+assert.equal(
+  detectExtensionFolderName('http://127.0.0.1:8000/scripts/extensions/third-party/ST-Director-Planner/src/updater.js'),
+  'ST-Director-Planner',
+);
+
+// 6. Open-source hygiene & mobile responsive layout guards
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const uiSource = fs.readFileSync(path.join(rootDir, 'src', 'ui.js'), 'utf8');
 assert.ok(!uiSource.includes('<script>'), 'UI template must not contain unescaped <script>');
 assert.ok(!uiSource.includes('<style>'), 'UI template must not contain unescaped <style>');
 assert.ok(uiSource.includes('data-page="model"'));
+assert.ok(uiSource.includes('dp_mobile_close_btn'), 'Mobile header must include close button');
+assert.ok(uiSource.includes('dp_mobile_update_btn'), 'Mobile header must include update button');
+
+const cssSource = fs.readFileSync(path.join(rootDir, 'workbench.css'), 'utf8');
+assert.ok(cssSource.includes('grid-template-columns: minmax(0, 1fr);'), 'Mobile grid must use minmax(0, 1fr) to prevent horizontal overflow');
+assert.ok(cssSource.includes('92dvh'), 'Mobile sheet should use dvh viewport unit');
 
 for (const rel of ['README.md', 'index.js', 'workbench.css', 'src/defaults.js', 'src/ui.js', 'src/planner-engine.js', 'src/template-engine.js', 'src/settings-store.js']) {
   const txt = fs.readFileSync(path.join(rootDir, rel), 'utf8');

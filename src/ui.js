@@ -127,10 +127,17 @@ function renderWorkbenchMarkup() {
     <div class="dp-shell" role="dialog" aria-modal="true" aria-label="剧情导演工作台">
       <aside class="dp-sidebar">
         <div class="dp-brand">
-          <div class="dp-brand-mark">${SVG_CLAPPER}</div>
-          <div>
-            <div class="dp-brand-title">剧情导演</div>
-            <div class="dp-brand-tag">DIRECTOR PLANNER</div>
+          <div class="dp-brand-left">
+            <div class="dp-brand-mark">${SVG_CLAPPER}</div>
+            <div>
+              <div class="dp-brand-title">剧情导演</div>
+              <div class="dp-brand-tag">DIRECTOR PLANNER</div>
+            </div>
+          </div>
+          <div class="dp-mobile-actions">
+            <button type="button" class="dp-theme-chip" id="dp_mobile_theme_btn" title="切换工作台主题">深空靛蓝</button>
+            <button type="button" class="dp-update-chip" id="dp_mobile_update_btn" title="检查并更新插件">v${WORKBENCH_VERSION} ↻</button>
+            <button type="button" class="dp-icon-btn dp-mobile-close-btn" id="dp_mobile_close_btn" title="关闭">${SVG_CLOSE}</button>
           </div>
         </div>
 
@@ -538,6 +545,10 @@ function applyTheme(themeId) {
   const btn = q('dp_theme_btn');
   if (btn) {
     btn.textContent = `主题：${entry.label}`;
+  }
+  const mobileBtn = q('dp_mobile_theme_btn');
+  if (mobileBtn) {
+    mobileBtn.textContent = entry.label;
   }
 }
 
@@ -1047,10 +1058,7 @@ function bindWorkbenchEvents() {
     pressedOnOverlay = false;
   });
 
-  on('dp_close_btn', 'click', () => closeWorkbench());
-  on('dp_orb', 'click', () => openWorkbench());
-
-  on('dp_theme_btn', 'click', () => {
+  const cycleTheme = () => {
     const s = getSettings();
     const cur = s.ui?.theme || 'studio';
     const idx = THEMES.findIndex(t => t.id === cur);
@@ -1058,9 +1066,17 @@ function bindWorkbenchEvents() {
     s.ui.theme = next.id;
     saveSettings();
     applyTheme(next.id);
-  });
+  };
+
+  on('dp_close_btn', 'click', () => closeWorkbench());
+  on('dp_mobile_close_btn', 'click', () => closeWorkbench());
+  on('dp_orb', 'click', () => openWorkbench());
+
+  on('dp_theme_btn', 'click', cycleTheme);
+  on('dp_mobile_theme_btn', 'click', cycleTheme);
 
   on('dp_update_btn', 'click', () => handleUpdateButtonClick());
+  on('dp_mobile_update_btn', 'click', () => handleUpdateButtonClick());
 
   shadowRoot?.querySelectorAll('.dp-nav-btn').forEach(btn => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
@@ -1609,17 +1625,28 @@ function injectMiniDrawerLauncher() {
   host.appendChild(box);
 }
 
+function getUpdateButtons() {
+  return [q('dp_update_btn'), q('dp_mobile_update_btn')].filter(Boolean);
+}
+
+function setUpdateButtonsState({ disabled, text }) {
+  for (const btn of getUpdateButtons()) {
+    if (disabled !== undefined) btn.disabled = Boolean(disabled);
+    if (text !== undefined) btn.textContent = text;
+  }
+}
+
 function renderUpdateChip() {
-  const btn = q('dp_update_btn');
-  if (!btn) return;
-  if (latestRemoteVersion) {
-    btn.classList.add('has-update');
-    btn.textContent = `更新 v${latestRemoteVersion}`;
-    btn.title = `发现新版本 v${latestRemoteVersion}（当前 v${WORKBENCH_VERSION}），点击一键更新`;
-  } else {
-    btn.classList.remove('has-update');
-    btn.textContent = `v${WORKBENCH_VERSION} ↻`;
-    btn.title = '点击检查并一键更新插件';
+  for (const btn of getUpdateButtons()) {
+    if (latestRemoteVersion) {
+      btn.classList.add('has-update');
+      btn.textContent = `更新 v${latestRemoteVersion}`;
+      btn.title = `发现新版本 v${latestRemoteVersion}（当前 v${WORKBENCH_VERSION}），点击一键更新`;
+    } else {
+      btn.classList.remove('has-update');
+      btn.textContent = `v${WORKBENCH_VERSION} ↻`;
+      btn.title = '点击检查并一键更新插件';
+    }
   }
 }
 
@@ -1634,11 +1661,7 @@ async function runSilentUpdateCheck() {
 }
 
 async function executeSelfUpdateFlow() {
-  const btn = q('dp_update_btn');
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = '更新中...';
-  }
+  setUpdateButtonsState({ disabled: true, text: '更新中...' });
 
   try {
     const res = await triggerStExtensionUpdate();
@@ -1688,23 +1711,19 @@ async function executeSelfUpdateFlow() {
       ],
     );
   } finally {
-    if (btn) btn.disabled = false;
+    setUpdateButtonsState({ disabled: false });
     renderUpdateChip();
   }
 }
 
 async function handleUpdateButtonClick() {
-  const btn = q('dp_update_btn');
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = '检查中...';
-  }
+  setUpdateButtonsState({ disabled: true, text: '检查中...' });
 
   let check;
   try {
     check = await checkRemoteUpdate({ timeoutMs: 8000 });
   } finally {
-    if (btn) btn.disabled = false;
+    setUpdateButtonsState({ disabled: false });
   }
 
   if (check.ok && check.hasUpdate) {
