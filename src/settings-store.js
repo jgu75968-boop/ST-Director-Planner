@@ -54,11 +54,11 @@ function migrateLegacySettings(settings) {
         settings.activePresetId = 'director-studio';
       }
     } else {
-      // Auto-upgrade built-in director-studio to v1.3.4 anti-omniscience & anti-trope version
+      // Auto-upgrade built-in director-studio to v1.3.6 socratic self-audit version
       const task = settings.presets[studioIdx]?.plotTasks?.[0];
-      const hasFirewall = Array.isArray(task?.promptGroup)
-        && task.promptGroup.some(m => typeof m?.content === 'string' && m.content.includes('<knowledge_firewall>'));
-      if (!hasFirewall) {
+      const hasSocratic = Array.isArray(task?.promptGroup)
+        && task.promptGroup.some(m => typeof m?.content === 'string' && m.content.includes('<socratic_self_audit>'));
+      if (!hasSocratic) {
         settings.presets[studioIdx] = createStudioDirectorPreset();
       }
     }
