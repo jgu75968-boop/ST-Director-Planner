@@ -290,6 +290,39 @@
   color: var(--dp-accent);
 }
 
+.dp-update-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--dp-line);
+  background: transparent;
+  color: var(--dp-ink-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.dp-update-chip:hover:not(:disabled) {
+  border-color: var(--dp-accent);
+  color: var(--dp-accent);
+  background: var(--dp-surface);
+}
+
+.dp-update-chip.has-update {
+  border-color: var(--dp-accent);
+  background: var(--dp-accent-soft);
+  color: var(--dp-accent);
+}
+
+.dp-update-chip:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 /* ========== Right Main Stage ========== */
 .dp-stage {
   display: flex;

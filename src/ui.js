@@ -1,5 +1,11 @@
 import { fetchCustomApiModels, listConnectionProfiles, testPlannerConnection } from './api-client.js';
 import { PROSE_PRESET_PROTOCOL_SNIPPET } from './defaults.js';
+import {
+  CURRENT_VERSION,
+  REPO_URL,
+  checkRemoteUpdate,
+  triggerStExtensionUpdate,
+} from './updater.js';
 import { getExternalMemoryApi } from './memory-bridge.js';
 import {
   abortOngoingPlanning,
@@ -25,7 +31,7 @@ const HOST_ID = 'stdp-workbench-host';
 const TOPBAR_BTN_ID = 'stdp-topbar-button';
 const MENU_ITEM_ID = 'stdp-menu-item';
 const MINI_LAUNCHER_ID = 'stdp-mini-launcher';
-const WORKBENCH_VERSION = '1.3.4';
+const WORKBENCH_VERSION = CURRENT_VERSION;
 
 const THEMES = [
   { id: 'studio', label: '深空靛蓝' },
@@ -78,6 +84,8 @@ let topbarTimer = null;
 let menuTimer = null;
 let escHandler = null;
 let fetchedCustomModels = [];
+let latestRemoteVersion = '';
+let updateCheckDone = false;
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -147,7 +155,7 @@ function renderWorkbenchMarkup() {
           </label>
           <div class="dp-foot-meta">
             <button type="button" class="dp-theme-chip" id="dp_theme_btn" title="切换工作台主题">主题：深空靛蓝</button>
-            <span>v${WORKBENCH_VERSION}</span>
+            <button type="button" class="dp-update-chip" id="dp_update_btn" title="点击检查并一键更新插件">v${WORKBENCH_VERSION} ↻</button>
           </div>
         </div>
       </aside>
@@ -1052,6 +1060,8 @@ function bindWorkbenchEvents() {
     applyTheme(next.id);
   });
 
+  on('dp_update_btn', 'click', () => handleUpdateButtonClick());
+
   shadowRoot?.querySelectorAll('.dp-nav-btn').forEach(btn => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
@@ -1599,6 +1609,162 @@ function injectMiniDrawerLauncher() {
   host.appendChild(box);
 }
 
+function renderUpdateChip() {
+  const btn = q('dp_update_btn');
+  if (!btn) return;
+  if (latestRemoteVersion) {
+    btn.classList.add('has-update');
+    btn.textContent = `更新 v${latestRemoteVersion}`;
+    btn.title = `发现新版本 v${latestRemoteVersion}（当前 v${WORKBENCH_VERSION}），点击一键更新`;
+  } else {
+    btn.classList.remove('has-update');
+    btn.textContent = `v${WORKBENCH_VERSION} ↻`;
+    btn.title = '点击检查并一键更新插件';
+  }
+}
+
+async function runSilentUpdateCheck() {
+  if (updateCheckDone) return;
+  updateCheckDone = true;
+  const res = await checkRemoteUpdate({ timeoutMs: 8000 });
+  if (res.ok && res.hasUpdate) {
+    latestRemoteVersion = res.remoteVersion;
+    renderUpdateChip();
+  }
+}
+
+async function executeSelfUpdateFlow() {
+  const btn = q('dp_update_btn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '更新中...';
+  }
+
+  try {
+    const res = await triggerStExtensionUpdate();
+    if (res.ok) {
+      if (res.isUpToDate) {
+        window.toastr?.info?.(`本地扩展（${res.extensionName}）已是仓库最新提交。如页面仍是旧版，请 Ctrl+F5 强刷浏览器。`, '剧情导演');
+      } else {
+        latestRemoteVersion = '';
+        renderUpdateChip();
+        openDialog(
+          '插件更新成功',
+          `<div class="dp-card-desc">已将 <b>${escapeHtml(res.extensionName)}</b> 更新至最新提交 <code>${escapeHtml(res.shortCommitHash || 'latest')}</code>。<br>点击下方按钮立即刷新页面即可加载新版本（你的所有配置与预设会自动保留）。</div>`,
+          [
+            {
+              label: '立即刷新页面生效',
+              className: 'dp-btn-primary',
+              onClick: () => window.location.reload(),
+            },
+            { label: '稍后手动刷新', isCancel: true, onClick: () => closeDialog() },
+          ],
+        );
+      }
+      return;
+    }
+
+    const hint = res.likelyManualInstall
+      ? `检测到本地目录 <b>${escapeHtml(res.extensionName)}</b> 不是通过 Git 克隆安装的（例如手动解压了 zip），因此酒馆无法直接执行 git pull。<br><br>建议：删除旧文件夹后，在酒馆「扩展 → 安装扩展」粘贴下方 GitHub 链接安装，以后即可一键更新：`
+      : `调用酒馆更新接口失败：${escapeHtml(res.error)}<br><br>也可以直接在酒馆「管理扩展」中更新，或重新通过 GitHub 链接安装：`;
+
+    openDialog(
+      '无法直接拉取更新',
+      `<div class="dp-card-desc">${hint}</div><input type="text" class="dp-input dp-mono" readonly value="${escapeHtml(REPO_URL)}" />`,
+      [
+        {
+          label: '复制 GitHub 链接',
+          className: 'dp-btn-primary',
+          onClick: async () => {
+            try {
+              await navigator.clipboard.writeText(REPO_URL);
+              window.toastr?.success?.('已复制 GitHub 仓库链接。', '剧情导演');
+            } catch {
+              window.toastr?.info?.(REPO_URL, '请手动复制链接');
+            }
+          },
+        },
+        { label: '关闭', isCancel: true, onClick: () => closeDialog() },
+      ],
+    );
+  } finally {
+    if (btn) btn.disabled = false;
+    renderUpdateChip();
+  }
+}
+
+async function handleUpdateButtonClick() {
+  const btn = q('dp_update_btn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '检查中...';
+  }
+
+  let check;
+  try {
+    check = await checkRemoteUpdate({ timeoutMs: 8000 });
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+
+  if (check.ok && check.hasUpdate) {
+    latestRemoteVersion = check.remoteVersion;
+    renderUpdateChip();
+    openDialog(
+      `发现新版本 v${check.remoteVersion}`,
+      `<div class="dp-card-desc">当前版本：<b>v${escapeHtml(WORKBENCH_VERSION)}</b> → 远端最新版本：<b>v${escapeHtml(check.remoteVersion)}</b>。<br>是否立即调用 SillyTavern 原生更新接口拉取最新版？</div>`,
+      [
+        {
+          label: '立即一键更新',
+          className: 'dp-btn-primary',
+          onClick: () => {
+            closeDialog();
+            void executeSelfUpdateFlow();
+          },
+        },
+        { label: '暂不更新', isCancel: true, onClick: () => closeDialog() },
+      ],
+    );
+    return;
+  }
+
+  renderUpdateChip();
+  if (check.ok && !check.hasUpdate) {
+    openDialog(
+      '当前已是最新版本',
+      `<div class="dp-card-desc">本地版本 <b>v${escapeHtml(WORKBENCH_VERSION)}</b> 与 GitHub 最新版本 <b>v${escapeHtml(check.remoteVersion || WORKBENCH_VERSION)}</b> 一致。<br>如果刚推送了微调提交，你也可以强制执行一次 git pull 同步。</div>`,
+      [
+        {
+          label: '仍然强制同步',
+          onClick: () => {
+            closeDialog();
+            void executeSelfUpdateFlow();
+          },
+        },
+        { label: '关闭', className: 'dp-btn-primary', isCancel: true, onClick: () => closeDialog() },
+      ],
+    );
+    return;
+  }
+
+  // GitHub raw check failed (e.g., network proxy); still allow user to invoke ST backend git pull directly
+  openDialog(
+    '检查远端版本失败',
+    `<div class="dp-card-desc">浏览器直连 GitHub raw 失败（${escapeHtml(check.error || '网络不可达')}）。<br>你仍可以直接调用酒馆后端尝试拉取更新（走酒馆服务端网络）：</div>`,
+    [
+      {
+        label: '直接尝试酒馆后端更新',
+        className: 'dp-btn-primary',
+        onClick: () => {
+          closeDialog();
+          void executeSelfUpdateFlow();
+        },
+      },
+      { label: '取消', isCancel: true, onClick: () => closeDialog() },
+    ],
+  );
+}
+
 export function mountSettingsUi() {
   ensureShadowWorkbench();
   injectWandMenuEntry();
@@ -1626,6 +1792,7 @@ export function mountSettingsUi() {
   });
 
   syncUiFromSettings();
+  setTimeout(() => { void runSilentUpdateCheck(); }, 4000);
 }
 
 export function unmountSettingsUi() {

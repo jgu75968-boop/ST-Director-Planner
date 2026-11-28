@@ -1,0 +1,124 @@
+import { getStContext } from './memory-bridge.js';
+
+export const CURRENT_VERSION = '1.3.5';
+export const REPO_URL = 'https://github.com/jgu75968-boop/ST-Director-Planner';
+const REMOTE_MANIFEST_URL = 'https://raw.githubusercontent.com/jgu75968-boop/ST-Director-Planner/main/manifest.json';
+
+export function compareSemver(a, b) {
+  const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  const pb = String(b || '0.0.0').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
+export function detectExtensionFolderName(moduleUrl = import.meta.url) {
+  try {
+    const u = new URL(moduleUrl);
+    const match = u.pathname.match(/\/third-party\/([^/]+)\//i);
+    if (match && match[1]) {
+      return decodeURIComponent(match[1]);
+    }
+  } catch {
+    // ignore
+  }
+  return 'ST-Director-Planner';
+}
+
+/**
+ * Checks remote GitHub manifest.json for a newer version.
+ * Returns { ok, currentVersion, remoteVersion, hasUpdate, error }.
+ */
+export async function checkRemoteUpdate({ timeoutMs = 8000 } = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const resp = await fetch(`${REMOTE_MANIFEST_URL}?t=${Date.now()}`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: ctrl.signal,
+    });
+    if (!resp.ok) {
+      return { ok: false, currentVersion: CURRENT_VERSION, remoteVersion: '', hasUpdate: false, error: `HTTP ${resp.status}` };
+    }
+    const manifest = await resp.json();
+    const remoteVersion = String(manifest?.version || '').trim();
+    const hasUpdate = Boolean(remoteVersion && compareSemver(remoteVersion, CURRENT_VERSION) > 0);
+    return { ok: true, currentVersion: CURRENT_VERSION, remoteVersion, hasUpdate, error: '' };
+  } catch (err) {
+    return {
+      ok: false,
+      currentVersion: CURRENT_VERSION,
+      remoteVersion: '',
+      hasUpdate: false,
+      error: err?.name === 'AbortError' ? '连接 GitHub 超时' : String(err?.message || err),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function tryStUpdateEndpoint(headers, extensionName, isGlobal) {
+  const resp = await fetch('/api/extensions/update', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ extensionName, global: isGlobal }),
+  });
+
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => '');
+    return { ok: false, status: resp.status, text: text || resp.statusText };
+  }
+
+  const data = await resp.json().catch(() => ({}));
+  return { ok: true, data };
+}
+
+/**
+ * Triggers SillyTavern's native `/api/extensions/update` endpoint, automatically trying both
+ * user-scoped (`global: false`) and global-scoped (`global: true`) directories.
+ */
+export async function triggerStExtensionUpdate() {
+  const ctx = getStContext();
+  const headers = typeof ctx?.getRequestHeaders === 'function'
+    ? ctx.getRequestHeaders()
+    : { 'Content-Type': 'application/json' };
+  const extensionName = detectExtensionFolderName();
+
+  // Try user-local scope first (default for ST "Install for current user"), then global scope
+  const first = await tryStUpdateEndpoint(headers, extensionName, false);
+  if (first.ok) {
+    return {
+      ok: true,
+      scope: 'local',
+      isUpToDate: Boolean(first.data?.isUpToDate),
+      shortCommitHash: String(first.data?.shortCommitHash || ''),
+      extensionName,
+    };
+  }
+
+  const second = await tryStUpdateEndpoint(headers, extensionName, true);
+  if (second.ok) {
+    return {
+      ok: true,
+      scope: 'global',
+      isUpToDate: Boolean(second.data?.isUpToDate),
+      shortCommitHash: String(second.data?.shortCommitHash || ''),
+      extensionName,
+    };
+  }
+
+  const errMsg = second.text || first.text || '更新接口返回失败';
+  const likelyManualInstall = /not a git|git repository|ENOENT|404|exist/i.test(errMsg);
+  return {
+    ok: false,
+    likelyManualInstall,
+    error: errMsg,
+    extensionName,
+  };
+}
