@@ -54,11 +54,11 @@ function migrateLegacySettings(settings) {
         settings.activePresetId = 'director-studio';
       }
     } else {
-      // Auto-upgrade built-in director-studio to v1.3.6 socratic self-audit version
+      // Auto-upgrade built-in director-studio to v1.3.7 fair-drama version
       const task = settings.presets[studioIdx]?.plotTasks?.[0];
-      const hasSocratic = Array.isArray(task?.promptGroup)
-        && task.promptGroup.some(m => typeof m?.content === 'string' && m.content.includes('<socratic_self_audit>'));
-      if (!hasSocratic) {
+      const hasFairDrama = Array.isArray(task?.promptGroup)
+        && task.promptGroup.some(m => typeof m?.content === 'string' && m.content.includes('<fair_drama_iron_laws>'));
+      if (!hasFairDrama) {
         settings.presets[studioIdx] = createStudioDirectorPreset();
       }
     }

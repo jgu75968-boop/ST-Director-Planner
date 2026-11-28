@@ -1,6 +1,6 @@
 import { getStContext } from './memory-bridge.js';
 
-export const CURRENT_VERSION = '1.3.6';
+export const CURRENT_VERSION = '1.3.7';
 export const REPO_URL = 'https://github.com/jgu75968-boop/ST-Director-Planner';
 const REMOTE_MANIFEST_URL = 'https://raw.githubusercontent.com/jgu75968-boop/ST-Director-Planner/main/manifest.json';
 
