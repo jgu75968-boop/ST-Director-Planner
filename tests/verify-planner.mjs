@@ -1,0 +1,344 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  createDefaultSettings,
+  createDirectorDefaultPreset,
+  createFastDirectorPreset,
+  createStudioDirectorPreset,
+} from '../src/defaults.js';
+import {
+  cleanMessageContent,
+  extractXmlTags,
+  normalizeImportedPlotPresets,
+  renderEjs,
+  replaceSlots,
+  stripFrontendNoise,
+} from '../src/template-engine.js';
+import {
+  collectChatAndInputSlots,
+  collectMemorySlot,
+  collectWorldbookSlot,
+  formatExternalSnapshot,
+} from '../src/memory-bridge.js';
+import {
+  buildTaskMessages,
+  executePresetPipeline,
+  mergeDirectiveIntoCoreChat,
+} from '../src/planner-engine.js';
+import {
+  extractModelIdsFromResponse,
+  normalizeBaseUrl,
+} from '../src/api-client.js';
+
+// 1. EJS & safe slot substitution ($& / $1 hazard check)
+const ejsOut = renderEjs('玩家：<%- userName %>，结果=<%= 1 + 2 %>', { userName: '林雾' });
+assert.equal(ejsOut, '玩家：林雾，结果=3');
+
+const slotOut = replaceSlots('U=$U | 8=$8 | T={{forbid}}', {
+  $U: '主角价钱 $& $1 100$',
+  $8: '我想偷偷推开门看看里面',
+}, {
+  forbid: '禁止隔墙听见低语',
+});
+assert.equal(slotOut, 'U=主角价钱 $& $1 100$ | 8=我想偷偷推开门看看里面 | T=禁止隔墙听见低语');
+
+// 1b. Guard against prose references like ($5)/($C/$1) or repeated large slots multiplying token count
+const dupTask = {
+  promptGroup: [
+    { role: 'SYSTEM', content: '参考优先级：世界书($C/$1) > 外部记忆($5) > 前文($7)' },
+    { role: 'SYSTEM', content: '资料：\n$1\n$5' },
+    { role: 'USER', content: '对照 $5 检查，输入：$8' },
+  ],
+};
+const dupMsgs = buildTaskMessages(dupTask, {
+  $U: 'U',
+  $C: 'CHAR_BIG',
+  $1: 'WORLDBOOK_BIG',
+  $5: 'MEMORY_BIG',
+  $7: 'HISTORY_BIG',
+  $8: 'USER_NOW',
+}, {}, { userName: '林雾', charName: '克里斯汀', customForbid: '' });
+const allDupText = dupMsgs.map(m => m.content).join('\n');
+assert.equal((allDupText.match(/WORLDBOOK_BIG/g) || []).length, 1, '$1 must expand at most once per task');
+assert.equal((allDupText.match(/MEMORY_BIG/g) || []).length, 1, '$5 must expand at most once per task');
+assert.equal((allDupText.match(/CHAR_BIG/g) || []).length, 0, '($C/$1) prose reference must not expand');
+assert.equal((allDupText.match(/USER_NOW/g) || []).length, 1);
+
+// 2. Context cleaning + frontend noise stripping
+const dirtyMes = [
+  '<think>草稿思考不应进入前文</think>',
+  '<content>她合上怀表，抬头看了一眼窗外的雨。</content>',
+  '<UpdateVariable>hp=100</UpdateVariable>',
+  '<style>.status{color:red;}</style>',
+].join('\n');
+const cleaned = cleanMessageContent(
+  dirtyMes,
+  [{ start: '<content>', end: '</content>' }],
+  [
+    { start: '<think>', end: '</think>' },
+    { start: '<UpdateVariable>', end: '</UpdateVariable>' },
+  ],
+);
+assert.equal(cleaned, '她合上怀表，抬头看了一眼窗外的雨。');
+
+const noisyHtml = '正文前段<style>.card{color:red;}</style><script>alert(1)</script><svg><path d="M0 0"/></svg>data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==正文后段';
+const strippedNoise = stripFrontendNoise(noisyHtml);
+assert.ok(!strippedNoise.includes('.card{color:red;}'));
+assert.ok(!strippedNoise.includes('alert(1)'));
+assert.ok(!strippedNoise.includes('<svg>'));
+assert.ok(strippedNoise.includes('[image-base64]'));
+assert.ok(strippedNoise.includes('正文前段') && strippedNoise.includes('正文后段'));
+
+// 3. Synthetic external *.plot-preset.json compatibility test (array format + EJS + custom scratchpad tag)
+const syntheticExternalPreset = [
+  {
+    name: 'Synthetic External Plot Preset',
+    extractTags: 'beats,caution,recall',
+    extractInjectTags: 'tracker,notes',
+    contextTurnCount: 3,
+    minLength: 40,
+    worldbookEnabled: true,
+    worldbookSource: 'character',
+    finalSystemDirective: '用户：$8\n\n节拍：\n{{beats}}\n\n禁区：\n{{caution}}\n\n{{recall}}',
+    plotTasks: [
+      {
+        id: 't1',
+        name: '通用规划任务',
+        enabled: true,
+        extractTags: 'beats,caution,recall',
+        extractInjectTags: 'tracker,notes',
+        minLength: 40,
+        maxRetries: 1,
+        promptGroup: [
+          { role: 'SYSTEM', content: '随机前缀：<%= "OK" + (2 + 3) %> | 角色：<%- userName %>' },
+          { role: 'SYSTEM', content: '人设：$U\n角色：$C\n世界书：$1\n记忆：$5\n跨轮：{{tracker}} / {{notes}}\n前文：$7' },
+          { role: 'USER', content: '输入：$8' },
+        ],
+      },
+    ],
+  },
+];
+
+const { presets, notices } = normalizeImportedPlotPresets(syntheticExternalPreset);
+assert.equal(presets.length, 1);
+assert.ok(notices.some(n => n.includes('recall')), 'Should advise user about legacy <recall> placeholder');
+
+const extPreset = presets[0];
+const extMsgs = buildTaskMessages(
+  extPreset.plotTasks[0],
+  {
+    $U: '普通调查员',
+    $C: '档案员',
+    $1: '雾都学院',
+    $5: '历史摘要：昨晚交换了线索',
+    $7: '她收起雨伞。',
+    $8: '我推开旧阅览室的门。',
+  },
+  {},
+  {
+    userName: '林雾',
+    charName: '克里斯汀',
+    customForbid: '',
+    knownTags: ['beats', 'caution', 'recall', 'tracker', 'notes'],
+  },
+);
+assert.equal(extMsgs.length, 3);
+assert.ok(extMsgs[0].content.includes('OK5') && extMsgs[0].content.includes('林雾'));
+assert.ok(extMsgs[1].content.includes('（暂无记录）'), 'Unset cross-turn tags should initialize cleanly');
+
+const settingsWithScratch = createDefaultSettings();
+settingsWithScratch.appendCustomForbidToFinal = true;
+settingsWithScratch.budget.scratchpadTags = 'think,thinking,draft_box';
+
+const extRun = await executePresetPipeline({
+  preset: extPreset,
+  slots: {
+    $U: '普通调查员',
+    $C: '档案员',
+    $1: '雾都学院',
+    $5: '历史摘要',
+    $7: '前文',
+    $8: '我推开旧阅览室的门。',
+  },
+  previousTags: {},
+  userName: '林雾',
+  charName: '克里斯汀',
+  settings: settingsWithScratch,
+  callApi: async () => [
+    '<draft_box>草稿：<beats>假草稿绝不能被提取</beats></draft_box>',
+    '<beats>1. 角色听到推门声先确认走廊没人。\n2. 将密封信封推到桌中央，示意对方先检查火漆。</beats>',
+    '<caution>禁止直接替主角拆信｜改为把信封放在桌前等待主角动作。</caution>',
+    '<tracker>信封已交付，教务处线尚未触发。</tracker>',
+  ].join('\n'),
+});
+assert.ok(!extRun.extractedTags.beats.includes('假草稿'), 'Configured scratchpad tag must be stripped');
+assert.ok(extRun.extractedTags.beats.includes('密封信封'));
+assert.ok(extRun.injectedTags.tracker.includes('教务处线'));
+assert.ok(!extRun.finalDirective.includes('{{recall}}'));
+assert.ok(extRun.finalDirective.includes('附加全局禁止规则'));
+
+// 4. Built-in Director & Fast presets + external read-only memory API bridge
+globalThis.STBaiBaiBook = {
+  apiVersion: 1,
+  pluginVersion: '1.3.5',
+  getHistory: () => ({
+    relativeText: '【(昨天·周五) 2026/11/27 18:00】林雾与克里斯汀在钟楼外交换了钥匙。',
+  }),
+  getSnapshot: () => ({
+    state: { time: '2026/11/28 19:00', location: '旧阅览室', locationPath: ['雾都学院', '旧阅览室'] },
+    protagonist: { gender: '男', outfit: '深灰风衣', condition: '微淋湿' },
+    npcs: [
+      { name: '克里斯汀', gender: '女', title: '档案员', relation: '搭档', affinityInner: 1, affinityOuter: 1, affinityNote: '信任对方判断', location: '旧阅览室' },
+    ],
+    plans: [{ status: 'open', kind: '约定', content: '今晚七点在旧阅览室核对密信', targetTime: '2026/11/28 19:00' }],
+    items: [{ name: '黄铜钥匙', qty: 1, carried: true, desc: '刻着钟楼纹样' }],
+    lifeDetails: [{ subject: '克里斯汀', text: '喝红茶不加糖', tier: 'active' }],
+    vars: { 线索进度: 2 },
+  }),
+};
+
+const fakeCtx = {
+  chat: [
+    { is_user: false, name: '克里斯汀', mes: '明天晚上七点老地方见。' },
+    { is_user: true, name: '林雾', mes: '我推开门走进去，把钥匙放在桌上。' },
+  ],
+  extensionPrompts: {
+    baibai_book_vector_recall: { value: '【召回记忆】上周三克里斯汀曾提醒不要让教务处发现钥匙。' },
+  },
+};
+
+const defaultSettings = createDefaultSettings();
+const memSlot = collectMemorySlot(fakeCtx, defaultSettings, { targetFloorIndex: 2, userName: '林雾' });
+assert.equal(memSlot.sourceUsed, 'external_api');
+assert.ok(memSlot.text.includes('交换了钥匙'));
+assert.ok(memSlot.text.includes('喝红茶不加糖'));
+assert.ok(memSlot.text.includes('不要让教务处发现钥匙'));
+
+const bigVarsSnap = formatExternalSnapshot({ vars: { huge: 'X'.repeat(10000) } }, '林雾', { maxVarsChars: 500 });
+assert.ok(bigVarsSnap.includes('变量过长已裁剪'));
+
+const chatSlots = collectChatAndInputSlots(fakeCtx.chat, createDirectorDefaultPreset(), {
+  userName: '林雾',
+  charName: '克里斯汀',
+}, defaultSettings);
+assert.equal(chatSlots.targetFloorIndex, 2);
+assert.equal(chatSlots.slot8, '我推开门走进去，把钥匙放在桌上。');
+
+for (const builtinPreset of [createStudioDirectorPreset(), createDirectorDefaultPreset(), createFastDirectorPreset()]) {
+  const run = await executePresetPipeline({
+    preset: builtinPreset,
+    slots: {
+      $U: '林雾',
+      $C: '克里斯汀',
+      $1: '雾都学院',
+      $5: memSlot.text,
+      $7: chatSlots.slot7,
+      $8: chatSlots.slot8,
+    },
+    previousTags: {},
+    userName: '林雾',
+    charName: '克里斯汀',
+    settings: defaultSettings,
+    callApi: async () => [
+      '<director_notes>场记草稿：<beats>草稿假镜头绝不能被提取</beats></director_notes>',
+      '<intent>- 显性动作：林雾进门并将黄铜钥匙放在桌上。\n- 潜在诉求：推进密信核对剧情，观察克里斯汀反应。\n- 不可代演与认知边界：克里斯汀不知道林雾来路上的内心想法，不能代演林雾动作。\n- 旧线呼应：呼应上周三关于教务处的提醒。</intent>',
+      '<staging>时空锚点：2026/11/28 19:05 细雨傍晚\n环境细节：台灯暖光，窗玻璃雨水滑落\n站位与阻隔：两人隔长桌相对，房门虚掩，走廊无人。\n节奏跨度：连续推进</staging>',
+      '<subtext>### 克里斯汀\n表层掩饰：维持平静的同事口吻。\n真实念头：钥匙终于拿回来了，但房门没反锁，待会儿得压低声音。\n注意力偏移：窗台木缝又渗进了一点雨水。</subtext>',
+      '<beats>### 克里斯汀\n承接点：靠在长桌边翻看借阅登记本。\n核心镜头：听见钥匙落桌的轻响，合上登记本扫了一眼虚掩的门，顺手把台灯压低半寸。「先把门反锁上，路上没撞见教务处的人吧？」\n角色主动动作：从大衣内袋取出未拆封的牛皮纸信封，推到桌沿靠林雾一侧。\n停机落点：手指停在信封边沿，等林雾反锁房门后自行决定是否拆封。</beats>',
+      '<plan>1. 确认门已关紧。\n2. 取出密封信封比对纹样，把主动权交给林雾。</plan>',
+      '<forbid>- 禁止：替林雾直接拆开信封并替他说话｜改为：把信封推至桌中央，停在等林雾动作的瞬间。\n- 禁止：描写角色自己看不见的侧脸与眼神特写｜改为：用合本子、压台灯罩等具体动作体现谨慎。\n- 表达避雷：避免空泛抽象套话与全知心理播报。</forbid>',
+      '<continuity>[剧情推进记录]\n- 密信交接正式进入核对阶段。\n[离场角色后台日程]\n- 教务主任：在行政楼值班整理失窃记录，暂不知阅览室会面。\n[道具与承诺备忘]\n- 留意漏雨窗台与火漆编号细节。</continuity>',
+      '<state>钥匙已摆上桌面，密信核对开始。</state>',
+    ].join('\n'),
+  });
+  assert.ok(!run.finalDirective.includes('草稿假镜头'), 'director_notes scratchpad must be stripped');
+  assert.ok(run.finalDirective.includes('替林雾直接拆开信封'));
+  if (builtinPreset.id === 'director-studio') {
+    assert.ok(run.finalDirective.includes('先把门反锁上'));
+    assert.ok(run.injectedTags.continuity.includes('教务主任'));
+    assert.ok(!run.finalDirective.includes('教务主任'), 'continuity stays internal for next-turn planner');
+  }
+}
+
+// 5. Worldbook newest-first active scan + budget guard
+let receivedChatForWI = null;
+const mockWiCtx = {
+  maxContext: 16384,
+  getCharacterCardFields: () => ({ description: 'desc' }),
+  getWorldInfoPrompt: async chatForWI => {
+    receivedChatForWI = chatForWI;
+    return {
+      worldInfoBefore: '【常驻背景】雾都学院规则',
+      worldInfoAfter: '',
+      worldInfoDepth: [{ depth: 2, entries: ['【命中绿灯】旧阅览室的密道'] }],
+      worldInfoExamples: [],
+      anBefore: [],
+      anAfter: [],
+    };
+  },
+  loadWorldInfo: async () => ({
+    entries: {
+      1: { comment: '蓝灯', constant: true, content: '常驻内容' },
+      2: { comment: '超大未触发绿灯', constant: false, content: 'A'.repeat(200000) },
+    },
+  }),
+  characterId: 0,
+  characters: [{ data: { extensions: { world: 'BigBook' } } }],
+};
+
+const wbActiveRes = await collectWorldbookSlot(
+  mockWiCtx,
+  { worldbookEnabled: true, worldbookSource: 'character' },
+  ['较早消息', '最新消息'],
+  { budget: { forceActiveWorldbook: true, stripFrontendMarkup: true, maxWorldbookChars: 2000 } },
+);
+assert.equal(wbActiveRes.modeUsed, 'active');
+assert.deepEqual(receivedChatForWI, ['最新消息', '较早消息']);
+assert.ok(wbActiveRes.text.includes('旧阅览室的密道'));
+assert.ok(!wbActiveRes.text.includes('AAAAA'));
+
+const multiTag = extractXmlTags('<forbid>第一条</forbid>\n<forbid>第二条</forbid>', 'forbid');
+assert.equal(multiTag.forbid, '第一条\n\n第二条');
+
+// 5b. Custom API URL normalization & /models list parsing
+assert.equal(normalizeBaseUrl('https://api.example.com'), 'https://api.example.com/v1');
+assert.equal(normalizeBaseUrl('https://api.example.com/v1/models'), 'https://api.example.com/v1');
+assert.equal(normalizeBaseUrl('https://api.example.com/v1/chat/completions'), 'https://api.example.com/v1');
+assert.deepEqual(
+  extractModelIdsFromResponse({ data: [{ id: 'gpt-4o-mini' }, { id: 'deepseek-chat' }, { id: 'gpt-4o-mini' }] }),
+  ['deepseek-chat', 'gpt-4o-mini'],
+);
+assert.deepEqual(
+  extractModelIdsFromResponse({ models: [{ name: 'gemini-2.5-flash' }] }),
+  ['gemini-2.5-flash'],
+);
+
+// 5c. Merge directive into temporary coreChat latest user message (with & without $8)
+const coreChatA = [
+  { is_user: false, mes: '前文' },
+  { is_user: true, mes: '我推开门' },
+];
+assert.equal(mergeDirectiveIntoCoreChat(coreChatA, '我推开门\n\n【导演规划】节拍1', { templateIncludesSlot8: true }), true);
+assert.equal(coreChatA[1].mes, '我推开门\n\n【导演规划】节拍1');
+
+const coreChatB = [
+  { is_user: true, mes: '我推开门' },
+];
+assert.equal(mergeDirectiveIntoCoreChat(coreChatB, '【导演规划】节拍1', { templateIncludesSlot8: false }), true);
+assert.equal(coreChatB[0].mes, '我推开门\n\n【导演规划】节拍1');
+
+// 6. Open-source hygiene guards (no swallowed DOM tags, no local machine drive paths)
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const uiSource = fs.readFileSync(path.join(rootDir, 'src', 'ui.js'), 'utf8');
+assert.ok(!uiSource.includes('<script>'), 'UI template must not contain unescaped <script>');
+assert.ok(!uiSource.includes('<style>'), 'UI template must not contain unescaped <style>');
+assert.ok(uiSource.includes('data-page="model"'));
+
+for (const rel of ['README.md', 'index.js', 'workbench.css', 'src/defaults.js', 'src/ui.js', 'src/planner-engine.js', 'src/template-engine.js', 'src/settings-store.js']) {
+  const txt = fs.readFileSync(path.join(rootDir, rel), 'utf8');
+  assert.ok(!/[A-Z]:\\\\/i.test(txt), `${rel} should not contain Windows absolute paths`);
+}
+
+console.log('ALL VERIFY TESTS PASSED!');
