@@ -1,7 +1,15 @@
+:host {
+  all: initial;
+}
+
 *,
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+svg {
+  pointer-events: none;
 }
 
 .dp-root {
@@ -88,7 +96,13 @@
 /* ========== Overlay & Two-Column Studio Shell ========== */
 .dp-overlay {
   position: fixed;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
   z-index: 20020;
   background: var(--dp-overlay);
   backdrop-filter: blur(6px);
@@ -97,12 +111,14 @@
   justify-content: center;
   padding: 20px;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.2s var(--dp-ease);
+  transition: opacity 0.2s var(--dp-ease), visibility 0.2s ease;
 }
 
 .dp-overlay.is-open {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
 }
 
@@ -605,6 +621,19 @@
   color: var(--dp-ink-muted);
 }
 
+.dp-nav-btn,
+.dp-icon-btn,
+.dp-btn,
+.dp-theme-chip,
+.dp-update-chip,
+.dp-power-card,
+.dp-switch-row,
+.dp-orb,
+.dp-history-item summary {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
 .dp-switch {
   position: relative;
   width: 40px;
@@ -614,14 +643,24 @@
 
 .dp-switch input {
   opacity: 0;
-  width: 0;
-  height: 0;
   position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  z-index: 1;
+  cursor: pointer;
 }
 
 .dp-switch-track {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   border-radius: 999px;
   background: var(--dp-line-strong);
   transition: background 0.18s ease;
@@ -919,7 +958,13 @@
 /* ========== Secondary Dialog ========== */
 .dp-dialog-backdrop {
   position: fixed;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
   z-index: 20120;
   background: var(--dp-overlay);
   backdrop-filter: blur(5px);
@@ -983,7 +1028,9 @@
   .dp-shell {
     width: 100%;
     max-width: 100vw;
+    height: 92vh;
     height: 92dvh;
+    max-height: 92vh;
     max-height: 92dvh;
     border-radius: 16px 16px 0 0;
     border-left: 0;
@@ -1127,6 +1174,7 @@
   .dp-dialog {
     width: 100%;
     max-width: 100%;
+    max-height: 88vh;
     max-height: 88dvh;
     border-radius: 14px;
   }

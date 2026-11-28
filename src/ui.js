@@ -82,6 +82,7 @@ let lastOpenedAt = 0;
 let pressedOnOverlay = false;
 let topbarTimer = null;
 let menuTimer = null;
+let drawerTimer = null;
 let escHandler = null;
 let fetchedCustomModels = [];
 let latestRemoteVersion = '';
@@ -571,14 +572,20 @@ function switchTab(tabName) {
 
 export function openWorkbench(tab = null) {
   ensureShadowWorkbench();
-  syncUiFromSettings();
-  if (tab) switchTab(tab);
-  else if (activeTab === 'history') renderHistoryList();
+  try {
+    syncUiFromSettings();
+    if (tab) switchTab(tab);
+    else if (activeTab === 'history') renderHistoryList();
+  } catch (err) {
+    console.error('[ST-Director-Planner] openWorkbench sync error:', err);
+  }
 
   const overlay = q('dp_overlay');
   if (!overlay) return;
   lastOpenedAt = performance.now();
   isOpen = true;
+  overlay.style.visibility = 'visible';
+  overlay.style.pointerEvents = 'auto';
   overlay.classList.add('is-open');
   overlay.focus?.();
 }
@@ -586,7 +593,11 @@ export function openWorkbench(tab = null) {
 export function closeWorkbench() {
   const overlay = q('dp_overlay');
   isOpen = false;
-  overlay?.classList.remove('is-open');
+  if (overlay) {
+    overlay.classList.remove('is-open');
+    overlay.style.visibility = 'hidden';
+    overlay.style.pointerEvents = 'none';
+  }
 }
 
 export function refreshMemoryStatusBadge() {
@@ -1511,6 +1522,12 @@ function ensureShadowWorkbench() {
   wrapper.innerHTML = renderWorkbenchMarkup();
   shadowRoot.appendChild(wrapper);
 
+  const overlay = q('dp_overlay');
+  if (overlay && !isOpen) {
+    overlay.style.visibility = 'hidden';
+    overlay.style.pointerEvents = 'none';
+  }
+
   bindWorkbenchEvents();
 }
 
@@ -1541,7 +1558,7 @@ function syncTopBarButton(enabled) {
         <div class="drawer-icon fa-solid fa-clapperboard fa-fw closedIcon" title="剧情导演 · 前置规划器"></div>
       </div>
     `;
-    btn.querySelector('.drawer-toggle')?.addEventListener('click', e => {
+    btn.addEventListener('click', e => {
       e.preventDefault();
       e.stopPropagation();
       openWorkbench();
@@ -1558,7 +1575,7 @@ function syncTopBarButton(enabled) {
   if (tryInject()) return;
   let attempts = 0;
   topbarTimer = setInterval(() => {
-    if (tryInject() || ++attempts > 40) {
+    if (tryInject() || ++attempts > 60) {
       clearInterval(topbarTimer);
       topbarTimer = null;
     }
@@ -1580,13 +1597,14 @@ function injectWandMenuEntry() {
     item.className = 'extension_container interactable';
     item.tabIndex = 0;
     item.innerHTML = `
-      <a id="${MENU_ITEM_ID}" class="list-group-item" href="#" title="剧情导演 · 前置规划器">
+      <a id="${MENU_ITEM_ID}" class="list-group-item" href="#" role="button" title="剧情导演 · 前置规划器">
         <i class="fa-solid fa-clapperboard"></i>
         <span>剧情导演</span>
       </a>
     `;
     item.addEventListener('click', e => {
       e.preventDefault();
+      e.stopPropagation();
       openWorkbench();
       if (window.jQuery) window.jQuery('#extensionsMenu').hide();
     });
@@ -1597,7 +1615,7 @@ function injectWandMenuEntry() {
   if (tryInject()) return;
   let attempts = 0;
   menuTimer = setInterval(() => {
-    if (tryInject() || ++attempts > 40) {
+    if (tryInject() || ++attempts > 60) {
       clearInterval(menuTimer);
       menuTimer = null;
     }
@@ -1605,24 +1623,46 @@ function injectWandMenuEntry() {
 }
 
 function injectMiniDrawerLauncher() {
-  document.getElementById('stdp_settings_root')?.remove();
-  if (document.getElementById(MINI_LAUNCHER_ID)) return;
+  if (drawerTimer) {
+    clearInterval(drawerTimer);
+    drawerTimer = null;
+  }
 
-  const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
-  if (!host) return;
+  const tryInject = () => {
+    document.getElementById('stdp_settings_root')?.remove();
+    if (document.getElementById(MINI_LAUNCHER_ID)) return true;
 
-  const box = document.createElement('div');
-  box.id = MINI_LAUNCHER_ID;
-  box.className = 'stdp-mini-launcher';
-  box.innerHTML = `
-    <div class="stdp-mini-launcher-title">
-      <span class="stdp-mini-dot"></span>
-      <span>剧情导演 · 前置规划器</span>
-    </div>
-    <button type="button" class="menu_button" id="stdp_open_workbench_btn">打开独立工作台</button>
-  `;
-  box.querySelector('#stdp_open_workbench_btn')?.addEventListener('click', () => openWorkbench());
-  host.appendChild(box);
+    const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
+    if (!host) return false;
+
+    const box = document.createElement('div');
+    box.id = MINI_LAUNCHER_ID;
+    box.className = 'stdp-mini-launcher';
+    box.innerHTML = `
+      <div class="stdp-mini-launcher-title">
+        <span class="stdp-mini-dot"></span>
+        <span>剧情导演 · 前置规划器</span>
+      </div>
+      <button type="button" class="menu_button" id="stdp_open_workbench_btn">打开独立工作台</button>
+    `;
+    box.querySelector('#stdp_open_workbench_btn')?.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      openWorkbench();
+    });
+    host.appendChild(box);
+    syncEntryIndicators(getSettings());
+    return true;
+  };
+
+  if (tryInject()) return;
+  let attempts = 0;
+  drawerTimer = setInterval(() => {
+    if (tryInject() || ++attempts > 60) {
+      clearInterval(drawerTimer);
+      drawerTimer = null;
+    }
+  }, 500);
 }
 
 function getUpdateButtons() {
@@ -1822,6 +1862,10 @@ export function unmountSettingsUi() {
   if (menuTimer) {
     clearInterval(menuTimer);
     menuTimer = null;
+  }
+  if (drawerTimer) {
+    clearInterval(drawerTimer);
+    drawerTimer = null;
   }
   if (escHandler) {
     window.removeEventListener('keydown', escHandler);

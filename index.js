@@ -90,7 +90,10 @@ function bindHostLifecycle() {
     bindEvent(eventTypes.GENERATION_ENDED, onGenerationFinished);
     bindEvent(eventTypes.GENERATION_STOPPED, onGenerationFinished);
     bindEvent(eventTypes.CHAT_CHANGED, onChatChanged);
-    bindEvent(eventTypes.APP_READY, syncUiFromSettings);
+    bindEvent(eventTypes.APP_READY, () => {
+      mountSettingsUi();
+      syncUiFromSettings();
+    });
   }
 
   window.addEventListener('st-baibai-book:ready', onExternalMemoryReady);
@@ -102,8 +105,8 @@ function waitForContextAndBoot(attempt = 0) {
     bindHostLifecycle();
     return;
   }
-  if (attempt >= 40) return;
-  setTimeout(() => waitForContextAndBoot(attempt + 1), 250);
+  if (attempt >= 80) return;
+  setTimeout(() => waitForContextAndBoot(attempt + 1), 300);
 }
 
 export function disposeDirectorPlanner() {
