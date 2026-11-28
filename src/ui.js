@@ -25,7 +25,7 @@ const HOST_ID = 'stdp-workbench-host';
 const TOPBAR_BTN_ID = 'stdp-topbar-button';
 const MENU_ITEM_ID = 'stdp-menu-item';
 const MINI_LAUNCHER_ID = 'stdp-mini-launcher';
-const WORKBENCH_VERSION = '1.3.3';
+const WORKBENCH_VERSION = '1.3.4';
 
 const THEMES = [
   { id: 'studio', label: '深空靛蓝' },

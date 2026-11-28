@@ -54,11 +54,11 @@ function migrateLegacySettings(settings) {
         settings.activePresetId = 'director-studio';
       }
     } else {
-      // Auto-upgrade built-in director-studio to v1.3.3 anti-trope version
+      // Auto-upgrade built-in director-studio to v1.3.4 anti-omniscience & anti-trope version
       const task = settings.presets[studioIdx]?.plotTasks?.[0];
-      const hasAntiTrope = Array.isArray(task?.promptGroup)
-        && task.promptGroup.some(m => typeof m?.content === 'string' && m.content.includes('<anti_trope_iron_laws>'));
-      if (!hasAntiTrope) {
+      const hasFirewall = Array.isArray(task?.promptGroup)
+        && task.promptGroup.some(m => typeof m?.content === 'string' && m.content.includes('<knowledge_firewall>'));
+      if (!hasFirewall) {
         settings.presets[studioIdx] = createStudioDirectorPreset();
       }
     }
