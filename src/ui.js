@@ -1693,7 +1693,7 @@ function renderUpdateChip() {
 async function runSilentUpdateCheck() {
   if (updateCheckDone) return;
   updateCheckDone = true;
-  const res = await checkRemoteUpdate({ timeoutMs: 8000 });
+  const res = await checkRemoteUpdate({ timeoutMs: 8000, includeGitCheck: false });
   if (res.ok && res.hasUpdate) {
     latestRemoteVersion = res.remoteVersion;
     renderUpdateChip();

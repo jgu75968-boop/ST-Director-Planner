@@ -1,6 +1,6 @@
 import { getStContext } from './memory-bridge.js';
 
-export const CURRENT_VERSION = '1.3.9';
+export const CURRENT_VERSION = '1.3.10';
 export const REPO_URL = 'https://github.com/jgu75968-boop/ST-Director-Planner';
 const GITHUB_API_MANIFEST_URL = 'https://api.github.com/repos/jgu75968-boop/ST-Director-Planner/contents/manifest.json';
 const REMOTE_MANIFEST_URL = 'https://raw.githubusercontent.com/jgu75968-boop/ST-Director-Planner/main/manifest.json';
@@ -29,6 +29,32 @@ export function detectExtensionFolderName(moduleUrl = import.meta.url) {
     // ignore
   }
   return 'ST-Director-Planner';
+}
+
+/**
+ * Resolves whether this extension is installed in user-local (`global: false`) or
+ * global third-party (`global: true`) scope via `/api/extensions/discover` so we never
+ * blind-probe the wrong directory (which causes red 404 toasts on TauriTavern).
+ */
+export async function detectExtensionInstallScope(extensionName = detectExtensionFolderName(), signal) {
+  try {
+    const resp = await fetch('/api/extensions/discover', { method: 'GET', signal });
+    if (!resp.ok) return null;
+    const list = await resp.json();
+    if (!Array.isArray(list)) return null;
+
+    const targetSuffix = `third-party/${extensionName}`.toLowerCase();
+    const matched = list.find(item => {
+      const name = String(item?.name || '').toLowerCase();
+      return name === targetSuffix || name === extensionName.toLowerCase();
+    });
+    if (!matched) return null;
+    if (matched.type === 'global') return true;
+    if (matched.type === 'local') return false;
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 async function tryStVersionEndpoint(headers, extensionName, isGlobal, signal) {
@@ -60,10 +86,14 @@ async function checkStGitVersion(timeoutMs) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const localRes = await tryStVersionEndpoint(headers, extensionName, false, ctrl.signal).catch(() => null);
-    if (localRes) return localRes;
-    const globalRes = await tryStVersionEndpoint(headers, extensionName, true, ctrl.signal).catch(() => null);
-    return globalRes;
+    const scopeGlobal = await detectExtensionInstallScope(extensionName, ctrl.signal);
+    if (scopeGlobal === true) {
+      return await tryStVersionEndpoint(headers, extensionName, true, ctrl.signal).catch(() => null);
+    }
+    if (scopeGlobal === false) {
+      return await tryStVersionEndpoint(headers, extensionName, false, ctrl.signal).catch(() => null);
+    }
+    return null;
   } finally {
     clearTimeout(timer);
   }
@@ -73,7 +103,6 @@ async function fetchRemoteManifestVersion(timeoutMs) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    // Prefer GitHub REST API first (bypasses raw.githubusercontent.com 5-min Fastly CDN cache)
     const apiResp = await fetch(GITHUB_API_MANIFEST_URL, {
       method: 'GET',
       headers: { Accept: 'application/vnd.github.raw+json' },
@@ -110,12 +139,16 @@ async function fetchRemoteManifestVersion(timeoutMs) {
 }
 
 /**
- * Checks for updates using both SillyTavern's real-time git fetch endpoint (`/api/extensions/version`)
- * and GitHub manifest metadata (via GitHub API to avoid CDN cache lag).
+ * Checks for updates.
+ * - Background startup checks (`includeGitCheck: false`) only query GitHub manifest metadata,
+ *   never touching `/api/extensions/version` so mobile wrappers like TauriTavern never show
+ *   spurious backend error toasts on page load.
+ * - Manual update button clicks (`includeGitCheck: true`) also verify real-time git status via
+ *   `/api/extensions/discover` -> `/api/extensions/version` on the exact installed scope.
  */
-export async function checkRemoteUpdate({ timeoutMs = 8000 } = {}) {
+export async function checkRemoteUpdate({ timeoutMs = 8000, includeGitCheck = true } = {}) {
   const [gitStatus, manifestRes] = await Promise.all([
-    checkStGitVersion(timeoutMs).catch(() => null),
+    includeGitCheck ? checkStGitVersion(timeoutMs).catch(() => null) : Promise.resolve(null),
     fetchRemoteManifestVersion(timeoutMs),
   ]);
 
@@ -162,8 +195,8 @@ async function tryStUpdateEndpoint(headers, extensionName, isGlobal) {
 }
 
 /**
- * Triggers SillyTavern's native `/api/extensions/update` endpoint, automatically trying both
- * user-scoped (`global: false`) and global-scoped (`global: true`) directories.
+ * Triggers SillyTavern's native `/api/extensions/update` endpoint on the exact discovered scope
+ * (`local` vs `global`), avoiding 404 probes on the wrong directory.
  */
 export async function triggerStExtensionUpdate() {
   const ctx = getStContext();
@@ -171,35 +204,34 @@ export async function triggerStExtensionUpdate() {
     ? ctx.getRequestHeaders()
     : { 'Content-Type': 'application/json' };
   const extensionName = detectExtensionFolderName();
+  const discoveredGlobal = await detectExtensionInstallScope(extensionName);
 
-  const first = await tryStUpdateEndpoint(headers, extensionName, false);
-  if (first.ok) {
-    return {
-      ok: true,
-      scope: 'local',
-      isUpToDate: Boolean(first.data?.isUpToDate),
-      shortCommitHash: String(first.data?.shortCommitHash || ''),
-      extensionName,
-    };
+  const scopesToTry = discoveredGlobal === true
+    ? [true]
+    : discoveredGlobal === false
+      ? [false]
+      : [false, true];
+
+  let lastErr = '';
+  for (const isGlobal of scopesToTry) {
+    const res = await tryStUpdateEndpoint(headers, extensionName, isGlobal);
+    if (res.ok) {
+      return {
+        ok: true,
+        scope: isGlobal ? 'global' : 'local',
+        isUpToDate: Boolean(res.data?.isUpToDate),
+        shortCommitHash: String(res.data?.shortCommitHash || ''),
+        extensionName,
+      };
+    }
+    lastErr = res.text || '更新接口返回失败';
   }
 
-  const second = await tryStUpdateEndpoint(headers, extensionName, true);
-  if (second.ok) {
-    return {
-      ok: true,
-      scope: 'global',
-      isUpToDate: Boolean(second.data?.isUpToDate),
-      shortCommitHash: String(second.data?.shortCommitHash || ''),
-      extensionName,
-    };
-  }
-
-  const errMsg = second.text || first.text || '更新接口返回失败';
-  const likelyManualInstall = /not a git|git repository|ENOENT|404|exist/i.test(errMsg);
+  const likelyManualInstall = /not a git|git repository|ENOENT|404|exist/i.test(lastErr);
   return {
     ok: false,
     likelyManualInstall,
-    error: errMsg,
+    error: lastErr || '更新接口返回失败',
     extensionName,
   };
 }
