@@ -332,7 +332,7 @@ async function assembleSlotsForChat(ctx, chatArray, preset, settings) {
     settings,
   );
   const wb = await collectWorldbookSlot(ctx, preset, rawScanTexts, settings);
-  const mem = await collectMemorySlot(ctx, settings, { targetFloorIndex, userName });
+  const mem = await collectMemorySlot(ctx, settings, { targetFloorIndex, userName, worldbookText: wb.text });
   const previousTags = getPreviousInjectedTags(targetFloorIndex);
 
   const slots = {

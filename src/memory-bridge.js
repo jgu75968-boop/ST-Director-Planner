@@ -50,6 +50,17 @@ export function getQianQianJieApi() {
   return bridge;
 }
 
+/**
+ * Detects `AutoCardUpdaterAPI` (database script/extension) on globalThis.
+ */
+export function getDatabaseApi() {
+  const api = globalThis.AutoCardUpdaterAPI;
+  if (api && typeof api.exportTableAsJson === 'function') {
+    return api;
+  }
+  return null;
+}
+
 export function getDetectedExternalMemoryProviders() {
   const providers = [];
   const qqj = getQianQianJieApi();
@@ -63,6 +74,9 @@ export function getDetectedExternalMemoryProviders() {
   }
   if (getExternalMemoryApi()) {
     providers.push('baibai');
+  }
+  if (getDatabaseApi()) {
+    providers.push('acu');
   }
   return providers;
 }
@@ -432,12 +446,54 @@ function collectFromBaiBaiBook(ctx, extApi, settings, opts, { targetFloorIndex, 
   return blocks.join('\n\n');
 }
 
+export function formatDatabaseTables(tableJson, { maxChars = 6000 } = {}) {
+  if (!tableJson || typeof tableJson !== 'object') return '';
+  const blocks = [];
+
+  for (const [key, sheet] of Object.entries(tableJson)) {
+    if (!sheet || typeof sheet !== 'object' || key === 'mate') continue;
+    const name = oneLine(sheet.name);
+    const content = Array.isArray(sheet.content) ? sheet.content : [];
+    if (!name || content.length <= 1) continue;
+
+    const headerRow = Array.isArray(content[0]) ? content[0].slice(1) : [];
+    const dataRows = content.slice(1);
+    const rowBlocks = [];
+
+    for (let i = 0; i < dataRows.length; i++) {
+      const row = Array.isArray(dataRows[i]) ? dataRows[i].slice(1) : [];
+      const cells = [];
+      for (let colIdx = 0; colIdx < Math.max(headerRow.length, row.length); colIdx++) {
+        const val = oneLine(row[colIdx]);
+        if (!val) continue;
+        const label = oneLine(headerRow[colIdx]) || `列${colIdx + 1}`;
+        cells.push(`${label}:${val}`);
+      }
+      if (cells.length) {
+        rowBlocks.push(`- [${i + 1}] ${cells.join(' | ')}`);
+      }
+    }
+
+    if (rowBlocks.length) {
+      blocks.push(`## ${name}\n${rowBlocks.join('\n')}`);
+    }
+  }
+
+  if (!blocks.length) return '';
+  let text = `[外部记忆·结构化记忆表格]\n${blocks.join('\n\n')}`;
+  const limit = Number(maxChars) > 0 ? Number(maxChars) : 6000;
+  if (text.length > limit) {
+    text = `${text.slice(0, limit)}\n...(表格数据超出上限 ${limit} 字已裁剪，原长 ${text.length} 字)...`;
+  }
+  return text;
+}
+
 /**
  * Collects $5 memory summary + current structured state.
- * Automatically bridges public read-only memory APIs (`qqj_v3_public_bridge_v1`, `STBaiBaiBook`)
- * and merges/falls back cleanly to generic SillyTavern extensionPrompts.
+ * Automatically bridges public read-only memory APIs (`qqj_v3_public_bridge_v1`,
+ * `STBaiBaiBook`, `AutoCardUpdaterAPI`) and merges/falls back cleanly to generic extensionPrompts.
  */
-export async function collectMemorySlot(ctx, settings, { targetFloorIndex, userName }) {
+export async function collectMemorySlot(ctx, settings, { targetFloorIndex, userName, worldbookText = '' }) {
   const source = settings.memorySource || 'external_auto';
   const providers = getDetectedExternalMemoryProviders();
   if (source === 'none') {
@@ -470,6 +526,22 @@ export async function collectMemorySlot(ctx, settings, { targetFloorIndex, userN
         sections.push(bbsText);
         usedTags.push('external_api');
         excludeBaiBaiSlots = true;
+      }
+    }
+
+    const acu = getDatabaseApi();
+    const worldbookAlreadyHasAcuTables = typeof worldbookText === 'string'
+      && worldbookText.includes('st-memory-enhancement插件保存的全部表格数据');
+    if (acu && opts.includeSnapshot !== false && !worldbookAlreadyHasAcuTables) {
+      try {
+        const tableJson = acu.exportTableAsJson();
+        const acuText = formatDatabaseTables(tableJson, { maxChars: maxHistoryChars });
+        if (acuText) {
+          sections.push(acuText);
+          usedTags.push('acu_api');
+        }
+      } catch (err) {
+        console.warn('[ST-Director-Planner] Failed reading AutoCardUpdaterAPI tables:', err);
       }
     }
 

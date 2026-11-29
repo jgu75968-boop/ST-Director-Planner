@@ -267,6 +267,43 @@ assert.ok(qqjDryMem.text.includes('谨慎守信'));
 assert.ok(qqjDryMem.text.includes('学院档案员'));
 
 delete globalThis.qqj_v3_public_bridge_v1;
+
+// 4c. Test AutoCardUpdaterAPI (database script/extension) bridge & worldbook deduplication
+globalThis.AutoCardUpdaterAPI = {
+  exportTableAsJson: () => ({
+    mate: { type: 'chatSheets', version: 2 },
+    sheet_world: {
+      name: '全局数据表',
+      content: [
+        [null, '当前位置', '当前时间'],
+        [null, '雾都学院旧阅览室', '2026-11-28 19:05'],
+      ],
+    },
+    sheet_empty: {
+      name: '空表',
+      content: [[null, '列1']],
+    },
+  }),
+};
+
+const acuMem = await collectMemorySlot({ chat: fakeCtx.chat, extensionPrompts: {} }, defaultSettings, {
+  targetFloorIndex: 2,
+  userName: '林雾',
+  worldbookText: '',
+});
+assert.equal(acuMem.sourceUsed, 'acu_api');
+assert.ok(acuMem.text.includes('全局数据表'));
+assert.ok(acuMem.text.includes('雾都学院旧阅览室'));
+assert.ok(!acuMem.text.includes('空表'), 'Header-only sheets must be skipped');
+
+const acuDedupMem = await collectMemorySlot({ chat: fakeCtx.chat, extensionPrompts: {} }, defaultSettings, {
+  targetFloorIndex: 2,
+  userName: '林雾',
+  worldbookText: '以下是当前角色聊天记录中，由st-memory-enhancement插件保存的全部表格数据：\n## 表格: 全局数据表',
+});
+assert.equal(acuDedupMem.text, '', 'Must not duplicate ACU tables when worldbook already injected them');
+
+delete globalThis.AutoCardUpdaterAPI;
 globalThis.STBaiBaiBook = prevBbs;
 
 const bigVarsSnap = formatExternalSnapshot({ vars: { huge: 'X'.repeat(10000) } }, '林雾', { maxVarsChars: 500 });

@@ -3,6 +3,7 @@ import { getStContext } from './memory-bridge.js';
 const ST_GENERATE_URL = '/api/backends/chat-completions/generate';
 const ST_STATUS_URL = '/api/backends/chat-completions/status';
 const DEFAULT_TIMEOUT_SEC = 120;
+const ACU_INTERNAL_FETCH_SYM = Symbol.for('acu.internal-generation-fetch');
 
 export class PlannerApiError extends Error {
   constructor(message, status = undefined) {
@@ -324,6 +325,8 @@ async function callViaCustomOpenAi(ctx, settings, messages, signal) {
       headers,
       body: JSON.stringify(body),
       signal: reqSignal,
+      // Inform third-party fetch interceptors (e.g., shujuku zero-layer) that this is a non-prose planner request
+      [ACU_INTERNAL_FETCH_SYM]: true,
     });
 
     if (!resp.ok) {
