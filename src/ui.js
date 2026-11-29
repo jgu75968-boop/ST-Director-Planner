@@ -6,7 +6,7 @@ import {
   checkRemoteUpdate,
   triggerStExtensionUpdate,
 } from './updater.js';
-import { getExternalMemoryApi } from './memory-bridge.js';
+import { getDetectedExternalMemoryProviders } from './memory-bridge.js';
 import {
   abortOngoingPlanning,
   inspectCurrentPromptBudget,
@@ -604,10 +604,12 @@ export function refreshMemoryStatusBadge() {
   const pill = q('dp_mem_status_pill');
   const text = q('dp_mem_status_text');
   if (!pill || !text) return;
-  const api = getExternalMemoryApi();
-  if (api) {
+  const providers = getDetectedExternalMemoryProviders();
+  if (providers.length > 0) {
     pill.classList.add('is-ok');
-    text.textContent = '外部记忆 API 已就绪';
+    text.textContent = providers.length > 1
+      ? `外部记忆 API 已就绪 (${providers.length}路)`
+      : '外部记忆 API 已就绪';
   } else {
     pill.classList.remove('is-ok');
     text.textContent = '通用扩展槽模式';

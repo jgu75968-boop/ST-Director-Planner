@@ -162,6 +162,7 @@ export function extractXmlTags(rawText, tagList, { scratchpadTags } = {}) {
 export function stripFrontendNoise(rawText) {
   if (typeof rawText !== 'string' || !rawText) return '';
   let text = rawText
+    .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '')

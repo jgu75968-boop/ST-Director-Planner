@@ -87,8 +87,9 @@ const cleaned = cleanMessageContent(
 );
 assert.equal(cleaned, '她合上怀表，抬头看了一眼窗外的雨。');
 
-const noisyHtml = '正文前段<style>.card{color:red;}</style><script>alert(1)</script><svg><path d="M0 0"/></svg>data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==正文后段';
+const noisyHtml = '正文前段<!-- QQJ-start | date=2026-11-29 | time=14:00 --><style>.card{color:red;}</style><script>alert(1)</script><svg><path d="M0 0"/></svg>data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==正文后段<!-- QQJ-end | date=2026-11-29 | time=14:10 -->';
 const strippedNoise = stripFrontendNoise(noisyHtml);
+assert.ok(!strippedNoise.includes('QQJ-start'), 'HTML comment timestamps must be stripped');
 assert.ok(!strippedNoise.includes('.card{color:red;}'));
 assert.ok(!strippedNoise.includes('alert(1)'));
 assert.ok(!strippedNoise.includes('<svg>'));
@@ -214,11 +215,59 @@ const fakeCtx = {
 };
 
 const defaultSettings = createDefaultSettings();
-const memSlot = collectMemorySlot(fakeCtx, defaultSettings, { targetFloorIndex: 2, userName: '林雾' });
+const memSlot = await collectMemorySlot(fakeCtx, defaultSettings, { targetFloorIndex: 2, userName: '林雾' });
 assert.equal(memSlot.sourceUsed, 'external_api');
 assert.ok(memSlot.text.includes('交换了钥匙'));
 assert.ok(memSlot.text.includes('喝红茶不加糖'));
 assert.ok(memSlot.text.includes('不要让教务处发现钥匙'));
+
+// 4b. Test QianQianJie (qqj_v3_public_bridge_v1) bridge: live promptSnapshot + fallback getSnapshot + no duplicate slots
+const prevBbs = globalThis.STBaiBaiBook;
+delete globalThis.STBaiBaiBook;
+globalThis.qqj_v3_public_bridge_v1 = {
+  schemaVersion: 1,
+  getStatus: () => ({ status: 'ready', identity: { hostChatId: 'c1', qqjChatId: 'q1' } }),
+  getPromptSnapshot: () => ({
+    status: 'ready',
+    recall: { text: '【千千结召回】上周两人在钟楼约定今日交接密信。' },
+    prequel: { text: '【前情】林雾曾在东海分院学习过。' },
+  }),
+  getSnapshot: () => ({
+    status: 'ready',
+    memory: { status: 'ready', floors: [{ messageIndex: 1, summary: '历史摘要1' }] },
+    cse: { currentSubjects: [{ displayName: '克里斯汀', core: [{ text: '谨慎守信', visibility: 'authorial' }] }] },
+    people: { status: 'ready', items: [{ displayName: '克里斯汀', aliases: ['档案员'], identityBrief: '学院档案员' }] },
+  }),
+};
+
+const qqjCtx = {
+  chat: fakeCtx.chat,
+  extensionPrompts: {
+    qqj_v3_recalled_context: { value: '【千千结召回】上周两人在钟楼约定今日交接密信。' },
+    qqj_v3_prequel_context: { value: '【前情】林雾曾在东海分院学习过。' },
+    myknots_story_clock: { value: '【故事时间戳 QQJ】不要重复注入' },
+    other_memory_slot: { value: '【其他插件补充】自定义数据库条目' },
+  },
+};
+const qqjMem = await collectMemorySlot(qqjCtx, defaultSettings, { targetFloorIndex: 2, userName: '林雾' });
+assert.equal(qqjMem.sourceUsed, 'qqj_api+extension_prompts');
+assert.ok(qqjMem.text.includes('上周两人在钟楼约定今日交接密信'));
+assert.ok(qqjMem.text.includes('林雾曾在东海分院学习过'));
+assert.ok(!qqjMem.text.includes('故事时间戳 QQJ'), 'Story clock prompt must be excluded');
+assert.equal((qqjMem.text.match(/上周两人在钟楼约定今日交接密信/g) || []).length, 1, 'Must not duplicate qqj recall from extensionPrompts');
+assert.ok(qqjMem.text.includes('自定义数据库条目'), 'Non-qqj extensionPrompts should still be merged');
+
+// Test dry-run fallback when getPromptSnapshot is empty (uses getSnapshot)
+globalThis.qqj_v3_public_bridge_v1.getPromptSnapshot = () => ({ status: 'empty', recall: { text: '' }, prequel: { text: '' } });
+const qqjDryCtx = { chat: fakeCtx.chat, extensionPrompts: {} };
+const qqjDryMem = await collectMemorySlot(qqjDryCtx, defaultSettings, { targetFloorIndex: 2, userName: '林雾' });
+assert.equal(qqjDryMem.sourceUsed, 'qqj_api');
+assert.ok(qqjDryMem.text.includes('历史摘要1'));
+assert.ok(qqjDryMem.text.includes('谨慎守信'));
+assert.ok(qqjDryMem.text.includes('学院档案员'));
+
+delete globalThis.qqj_v3_public_bridge_v1;
+globalThis.STBaiBaiBook = prevBbs;
 
 const bigVarsSnap = formatExternalSnapshot({ vars: { huge: 'X'.repeat(10000) } }, '林雾', { maxVarsChars: 500 });
 assert.ok(bigVarsSnap.includes('变量过长已裁剪'));

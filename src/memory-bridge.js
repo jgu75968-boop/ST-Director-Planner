@@ -6,6 +6,10 @@ const EXTERNAL_HISTORY_KEY = 'baibai_book_memory_history';
 const EXTERNAL_STATE_KEY = 'baibai_book_memory_state';
 const EXTERNAL_TIMETAG_KEY = 'baibai_book_time_tag';
 
+const QQJ_RECALL_KEY = 'qqj_v3_recalled_context';
+const QQJ_PREQUEL_KEY = 'qqj_v3_prequel_context';
+const QQJ_CLOCK_KEY = 'myknots_story_clock';
+
 const AFFINITY_INNER_LABELS = {
   '-2': '强烈反感(-2)',
   '-1': '不喜欢(-1)',
@@ -27,8 +31,7 @@ export function getStContext() {
 }
 
 /**
- * Detects an installed external read-only memory API provider on globalThis
- * (currently supports the public v1 read-only interface `STBaiBaiBook`).
+ * Detects an installed external read-only memory API provider on globalThis.
  */
 export function getExternalMemoryApi() {
   const api = globalThis.STBaiBaiBook;
@@ -36,6 +39,32 @@ export function getExternalMemoryApi() {
     return api;
   }
   return null;
+}
+
+/**
+ * Detects the read-only public bridge (`qqj_v3_public_bridge_v1`) when installed and enabled.
+ */
+export function getQianQianJieApi() {
+  const bridge = globalThis.qqj_v3_public_bridge_v1;
+  if (!bridge || typeof bridge.getStatus !== 'function') return null;
+  return bridge;
+}
+
+export function getDetectedExternalMemoryProviders() {
+  const providers = [];
+  const qqj = getQianQianJieApi();
+  if (qqj) {
+    try {
+      const st = qqj.getStatus();
+      if (st?.status === 'ready') providers.push('qqj');
+    } catch {
+      // ignore status probe error
+    }
+  }
+  if (getExternalMemoryApi()) {
+    providers.push('baibai');
+  }
+  return providers;
 }
 
 function oneLine(str) {
@@ -163,7 +192,91 @@ export function formatExternalSnapshot(snapshot, userName = '主角', { maxVarsC
   return blocks.join('\n\n');
 }
 
-function collectExternalExtensionPrompts(ctx, { excludeManagedMemorySlots = false } = {}) {
+export function formatQianQianJieSnapshot(snapshot, { includeHistory = true, includeSnapshot = true, maxHistoryChars = 6000 } = {}) {
+  if (!snapshot || snapshot.status !== 'ready') return '';
+  const blocks = [];
+
+  if (includeHistory && snapshot.memory?.status === 'ready' && Array.isArray(snapshot.memory.floors) && snapshot.memory.floors.length) {
+    const validFloors = snapshot.memory.floors
+      .filter(f => f && typeof f.summary === 'string' && f.summary.trim())
+      .sort((a, b) => (Number(a.messageIndex) || 0) - (Number(b.messageIndex) || 0));
+
+    if (validFloors.length) {
+      let histText = validFloors
+        .map(f => `[#${f.messageIndex ?? f.assistantSeq ?? '?'}] ${f.summary.trim()}`)
+        .join('\n\n');
+      const limit = Number(maxHistoryChars) > 0 ? Number(maxHistoryChars) : 6000;
+      if (histText.length > limit) {
+        histText = `...(较早历史已裁剪)...\n${histText.slice(histText.length - limit)}`;
+      }
+      blocks.push(`[外部记忆·剧情摘要]\n${histText}`);
+    }
+  }
+
+  if (includeSnapshot) {
+    const subjects = Array.isArray(snapshot.cse?.currentSubjects) ? snapshot.cse.currentSubjects : [];
+    if (subjects.length) {
+      const stateLines = [];
+      for (const subj of subjects.slice(0, 25)) {
+        const name = oneLine(subj?.displayName) || '未知角色';
+        const itemLines = [];
+        for (const [layerName, list] of [['核心', subj?.core], ['近况', subj?.adaptive], ['情境', subj?.situational]]) {
+          if (!Array.isArray(list)) continue;
+          for (const entry of list.slice(0, 8)) {
+            const text = oneLine(entry?.text);
+            if (!text) continue;
+            const vis = entry?.visibility === 'private'
+              ? '私密认知'
+              : entry?.visibility === 'authorial'
+                ? '作者侧参考'
+                : '';
+            const toward = oneLine(entry?.towardDisplayName) ? `对${oneLine(entry.towardDisplayName)}` : '';
+            const meta = [layerName, vis, toward].filter(Boolean).join('/');
+            itemLines.push(`  - [${meta}] ${text}`);
+          }
+        }
+        if (itemLines.length) {
+          stateLines.push(`### ${name}\n${itemLines.join('\n')}`);
+        }
+      }
+      if (stateLines.length) {
+        blocks.push(`[外部记忆·人物当前状态]\n${stateLines.join('\n')}`);
+      }
+    }
+
+    const people = snapshot.people?.status === 'ready' && Array.isArray(snapshot.people.items)
+      ? snapshot.people.items
+      : [];
+    if (people.length) {
+      const pLines = [];
+      for (const person of people.slice(0, 25)) {
+        const name = oneLine(person?.displayName);
+        if (!name) continue;
+        const aliases = Array.isArray(person?.aliases) ? person.aliases.map(oneLine).filter(a => a && a !== name) : [];
+        const head = aliases.length ? `${name}（别名:${aliases.join('、')}）` : name;
+        const brief = oneLine(person?.identityBrief);
+        const profile = person?.profile && typeof person.profile === 'object'
+          ? Object.entries(person.profile)
+              .filter(([k, v]) => !['source', 'createdAt', 'updatedAt'].includes(k) && oneLine(v))
+              .map(([k, v]) => `${k}:${oneLine(v)}`)
+              .slice(0, 5)
+              .join('；')
+          : '';
+        const detail = profile || brief;
+        if (detail || aliases.length) {
+          pLines.push(`- ${head}${detail ? `：${detail}` : ''}`);
+        }
+      }
+      if (pLines.length) {
+        blocks.push(`[外部记忆·人物档案索引]\n${pLines.join('\n')}`);
+      }
+    }
+  }
+
+  return blocks.join('\n\n');
+}
+
+function collectExternalExtensionPrompts(ctx, { excludeBaiBaiSlots = false, excludeQqjSlots = false } = {}) {
   const prompts = ctx?.extensionPrompts;
   if (!prompts || typeof prompts !== 'object') return '';
 
@@ -175,11 +288,16 @@ function collectExternalExtensionPrompts(ctx, { excludeManagedMemorySlots = fals
     'QUIET_PROMPT',
     'STORY_STRING',
     EXTERNAL_TIMETAG_KEY,
+    QQJ_CLOCK_KEY,
   ]);
-  if (excludeManagedMemorySlots) {
+  if (excludeBaiBaiSlots) {
     skipKeys.add(EXTERNAL_HISTORY_KEY);
     skipKeys.add(EXTERNAL_STATE_KEY);
     skipKeys.add(EXTERNAL_VECTOR_RECALL_KEY);
+  }
+  if (excludeQqjSlots) {
+    skipKeys.add(QQJ_RECALL_KEY);
+    skipKeys.add(QQJ_PREQUEL_KEY);
   }
 
   const blocks = [];
@@ -193,83 +311,195 @@ function collectExternalExtensionPrompts(ctx, { excludeManagedMemorySlots = fals
   return blocks.join('\n\n');
 }
 
-/**
- * Collects $5 memory summary + current structured state.
- * Supports public read-only memory API providers + vector recall slot,
- * and falls back gracefully to generic SillyTavern extensionPrompts.
- */
-export function collectMemorySlot(ctx, settings, { targetFloorIndex, userName }) {
-  const source = settings.memorySource || 'external_auto';
-  if (source === 'none') {
-    return { text: '', sourceUsed: 'none', externalApiDetected: !!getExternalMemoryApi() };
+async function collectFromQianQianJie(ctx, qqj, opts, maxHistoryChars) {
+  let statusObj;
+  try {
+    statusObj = qqj.getStatus();
+  } catch {
+    return '';
+  }
+  if (statusObj?.status !== 'ready') return '';
+
+  const blocks = [];
+
+  // 1) Prefer live prepared prompt snapshot (produced after qqj_v3_recall_interceptor)
+  if (opts.includeVectorRecall !== false) {
+    let recallText = '';
+    let prequelText = '';
+
+    if (typeof qqj.getPromptSnapshot === 'function') {
+      try {
+        const ps = qqj.getPromptSnapshot();
+        if (ps?.status === 'ready') {
+          recallText = String(ps.recall?.text || '').trim();
+          prequelText = String(ps.prequel?.text || '').trim();
+        }
+      } catch (err) {
+        console.warn('[ST-Director-Planner] Failed reading qqj getPromptSnapshot:', err);
+      }
+    }
+
+    if (!prequelText) {
+      prequelText = String(ctx?.extensionPrompts?.[QQJ_PREQUEL_KEY]?.value || '').trim();
+    }
+    if (!recallText) {
+      recallText = String(ctx?.extensionPrompts?.[QQJ_RECALL_KEY]?.value || '').trim();
+    }
+
+    if (prequelText) blocks.push(`[外部记忆·前情材料]\n${prequelText}`);
+    if (recallText) blocks.push(`[外部记忆·本轮精准召回与人物状态]\n${recallText}`);
   }
 
-  const extApi = getExternalMemoryApi();
-  if ((source === 'external_auto' || source === 'baibai_auto') && extApi) {
-    const opts = settings.memoryOptions || settings.baibaiOptions || {};
-    const blocks = [];
-
-    if (opts.includeHistory !== false) {
+  // 2) Fallback for dry-run Token inspection or short-chat early-body skip: read memory snapshot / readMemory
+  if (blocks.length === 0 && (opts.includeHistory !== false || opts.includeSnapshot !== false)) {
+    if (typeof qqj.getSnapshot === 'function') {
       try {
-        let histText = '';
-        if (opts.useInjectedHistoryOnly && typeof extApi.getInjectedHistory === 'function') {
-          const hist = extApi.getInjectedHistory();
-          histText = String(hist?.relativeText || hist?.text || '').trim();
-        } else if (typeof extApi.getHistory === 'function') {
-          const before = Number.isInteger(targetFloorIndex) && targetFloorIndex > 0
-            ? Math.min(targetFloorIndex, ctx?.chat?.length ?? targetFloorIndex)
-            : undefined;
-          const hist = before !== undefined ? extApi.getHistory({ before }) : extApi.getHistory();
-          histText = String(hist?.relativeText || hist?.text || '').trim();
-        }
-
-        const maxChars = Number(opts.maxHistoryChars) > 0 ? Number(opts.maxHistoryChars) : 6000;
-        if (histText.length > maxChars) {
-          histText = `...(较早历史已裁剪)...\n${histText.slice(histText.length - maxChars)}`;
-        }
-        if (histText) {
-          blocks.push(`[外部记忆·已发生事件概览]\n${histText}`);
-        }
-      } catch (err) {
-        console.warn('[ST-Director-Planner] Failed reading external memory history:', err);
-      }
-    }
-
-    if (opts.includeSnapshot !== false) {
-      try {
-        const snapshot = extApi.getSnapshot();
-        const maxVarsChars = Number(settings?.budget?.maxVarsChars) || 3000;
-        const snapText = formatExternalSnapshot(snapshot, userName, { maxVarsChars });
+        const snap = qqj.getSnapshot();
+        const snapText = formatQianQianJieSnapshot(snap, {
+          includeHistory: opts.includeHistory !== false,
+          includeSnapshot: opts.includeSnapshot !== false,
+          maxHistoryChars,
+        });
         if (snapText) blocks.push(snapText);
       } catch (err) {
-        console.warn('[ST-Director-Planner] Failed reading external memory snapshot:', err);
+        console.warn('[ST-Director-Planner] Failed reading qqj getSnapshot:', err);
       }
     }
 
-    if (opts.includeVectorRecall !== false) {
-      const recallText = String(ctx?.extensionPrompts?.[EXTERNAL_VECTOR_RECALL_KEY]?.value || '').trim();
-      if (recallText) {
-        blocks.push(`[外部记忆·本轮向量精准召回]\n${recallText}`);
+    if (blocks.length === 0 && typeof qqj.readMemory === 'function') {
+      try {
+        const res = await qqj.readMemory();
+        let txt = res?.status === 'ready' ? String(res.text || '').trim() : '';
+        if (txt.length > maxHistoryChars) {
+          txt = `...(较早记忆已裁剪)...\n${txt.slice(txt.length - maxHistoryChars)}`;
+        }
+        if (txt) blocks.push(txt);
+      } catch (err) {
+        console.warn('[ST-Director-Planner] Failed reading qqj readMemory:', err);
+      }
+    }
+  }
+
+  return blocks.join('\n\n');
+}
+
+function collectFromBaiBaiBook(ctx, extApi, settings, opts, { targetFloorIndex, userName, maxHistoryChars }) {
+  const blocks = [];
+
+  if (opts.includeHistory !== false) {
+    try {
+      let histText = '';
+      if (opts.useInjectedHistoryOnly && typeof extApi.getInjectedHistory === 'function') {
+        const hist = extApi.getInjectedHistory();
+        histText = String(hist?.relativeText || hist?.text || '').trim();
+      } else if (typeof extApi.getHistory === 'function') {
+        const before = Number.isInteger(targetFloorIndex) && targetFloorIndex > 0
+          ? Math.min(targetFloorIndex, ctx?.chat?.length ?? targetFloorIndex)
+          : undefined;
+        const hist = before !== undefined ? extApi.getHistory({ before }) : extApi.getHistory();
+        histText = String(hist?.relativeText || hist?.text || '').trim();
+      }
+
+      if (histText.length > maxHistoryChars) {
+        histText = `...(较早历史已裁剪)...\n${histText.slice(histText.length - maxHistoryChars)}`;
+      }
+      if (histText) {
+        blocks.push(`[外部记忆·已发生事件概览]\n${histText}`);
+      }
+    } catch (err) {
+      console.warn('[ST-Director-Planner] Failed reading external memory history:', err);
+    }
+  }
+
+  if (opts.includeSnapshot !== false) {
+    try {
+      const snapshot = extApi.getSnapshot();
+      const maxVarsChars = Number(settings?.budget?.maxVarsChars) || 3000;
+      const snapText = formatExternalSnapshot(snapshot, userName, { maxVarsChars });
+      if (snapText) blocks.push(snapText);
+    } catch (err) {
+      console.warn('[ST-Director-Planner] Failed reading external memory snapshot:', err);
+    }
+  }
+
+  if (opts.includeVectorRecall !== false) {
+    const recallText = String(ctx?.extensionPrompts?.[EXTERNAL_VECTOR_RECALL_KEY]?.value || '').trim();
+    if (recallText) {
+      blocks.push(`[外部记忆·本轮向量精准召回]\n${recallText}`);
+    }
+  }
+
+  return blocks.join('\n\n');
+}
+
+/**
+ * Collects $5 memory summary + current structured state.
+ * Automatically bridges public read-only memory APIs (`qqj_v3_public_bridge_v1`, `STBaiBaiBook`)
+ * and merges/falls back cleanly to generic SillyTavern extensionPrompts.
+ */
+export async function collectMemorySlot(ctx, settings, { targetFloorIndex, userName }) {
+  const source = settings.memorySource || 'external_auto';
+  const providers = getDetectedExternalMemoryProviders();
+  if (source === 'none') {
+    return { text: '', sourceUsed: 'none', externalApiDetected: providers.length > 0 };
+  }
+
+  const opts = settings.memoryOptions || settings.baibaiOptions || {};
+  const maxHistoryChars = Number(opts.maxHistoryChars) > 0 ? Number(opts.maxHistoryChars) : 6000;
+
+  if (source === 'external_auto' || source === 'baibai_auto') {
+    const sections = [];
+    const usedTags = [];
+    let excludeBaiBaiSlots = false;
+    let excludeQqjSlots = false;
+
+    const qqj = getQianQianJieApi();
+    if (qqj) {
+      const qqjText = await collectFromQianQianJie(ctx, qqj, opts, maxHistoryChars);
+      if (qqjText) {
+        sections.push(qqjText);
+        usedTags.push('qqj_api');
+        excludeQqjSlots = true;
       }
     }
 
-    if (blocks.length > 0) {
-      return { text: blocks.join('\n\n'), sourceUsed: 'external_api', externalApiDetected: true };
+    const bbs = getExternalMemoryApi();
+    if (bbs) {
+      const bbsText = collectFromBaiBaiBook(ctx, bbs, settings, opts, { targetFloorIndex, userName, maxHistoryChars });
+      if (bbsText) {
+        sections.push(bbsText);
+        usedTags.push('external_api');
+        excludeBaiBaiSlots = true;
+      }
     }
 
-    const fallback = collectExternalExtensionPrompts(ctx, { excludeManagedMemorySlots: false });
+    // Also include any other third-party extensionPrompts not already collected above
+    const extraExtText = collectExternalExtensionPrompts(ctx, { excludeBaiBaiSlots, excludeQqjSlots });
+    if (extraExtText) {
+      sections.push(extraExtText);
+      usedTags.push('extension_prompts');
+    }
+
+    if (sections.length > 0) {
+      return {
+        text: sections.join('\n\n'),
+        sourceUsed: usedTags.join('+'),
+        externalApiDetected: providers.length > 0,
+      };
+    }
+
     return {
-      text: fallback,
-      sourceUsed: fallback ? 'extension_prompts_fallback' : 'external_empty',
-      externalApiDetected: true,
+      text: '',
+      sourceUsed: providers.length > 0 ? 'external_empty' : 'empty',
+      externalApiDetected: providers.length > 0,
     };
   }
 
-  const extText = collectExternalExtensionPrompts(ctx, { excludeManagedMemorySlots: false });
+  const extText = collectExternalExtensionPrompts(ctx, { excludeBaiBaiSlots: false, excludeQqjSlots: false });
   return {
     text: extText,
     sourceUsed: extText ? 'extension_prompts' : 'empty',
-    externalApiDetected: !!extApi,
+    externalApiDetected: providers.length > 0,
   };
 }
 
