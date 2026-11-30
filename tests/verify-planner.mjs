@@ -7,6 +7,7 @@ import {
   createDirectorDefaultPreset,
   createFastDirectorPreset,
   createStudioDirectorPreset,
+  formatStoryDirectionText,
 } from '../src/defaults.js';
 import {
   cleanMessageContent,
@@ -27,7 +28,12 @@ import {
   executePresetPipeline,
   mergeDirectiveIntoCoreChat,
 } from '../src/planner-engine.js';
-import { sanitizeInjectedTagMap } from '../src/state-store.js';
+import {
+  getCachedPlanForFloor,
+  resolveEffectiveStoryDirection,
+  sanitizeInjectedTagMap,
+  saveFloorPlanRecord,
+} from '../src/state-store.js';
 import {
   extractModelIdsFromResponse,
   normalizeBaseUrl,
@@ -480,12 +486,116 @@ assert.ok(healed.staging.includes('位置#11'), 'Self-heal must preserve the new
 assert.ok(!healed.staging.includes('位置#0'), 'Self-heal must drop old snowballed turns');
 assert.ok(healed.staging.length <= 1500);
 
+// 5f. Story direction & tone tendency: resolution, auto/slot injection, final passthrough, and cache invalidation
+assert.equal(formatStoryDirectionText({ tones: [], customTendency: '   ' }), '', 'Empty direction must produce empty string');
+const dirSettings = createDefaultSettings();
+dirSettings.storyDirection = {
+  tones: ['slice_of_life', 'slow_burn'],
+  customTendency: '保持轻松校园日常，暂不空降危机。',
+  injectToFinal: false,
+};
+const fallbackDir = resolveEffectiveStoryDirection(dirSettings, { tones: [], customTendency: '' });
+assert.equal(fallbackDir.source, 'global');
+assert.ok(fallbackDir.text.includes('日常治愈') && fallbackDir.text.includes('轻松校园日常'));
+
+const overrideDir = resolveEffectiveStoryDirection(dirSettings, {
+  tones: ['mystery'],
+  customTendency: '在旧书店老板的只言片语中暗埋失踪案线索。',
+  injectToFinal: true,
+});
+assert.equal(overrideDir.source, 'chat');
+assert.ok(overrideDir.text.includes('悬疑推理') && !overrideDir.text.includes('日常治愈'));
+
+// Auto-injection inserts <story_direction> before trailing USER message for both built-in & external presets
+let capturedDirectionMsgs = null;
+const dirRun = await executePresetPipeline({
+  preset: studioPreset,
+  slots: { $U: 'U', $C: 'C', $1: '', $5: '', $7: '', $8: '我推开旧书店的木门。' },
+  previousTags: {},
+  userName: '林雾',
+  charName: '克里斯汀',
+  settings: dirSettings,
+  storyDirection: overrideDir,
+  callApi: async msgs => {
+    capturedDirectionMsgs = msgs;
+    return [
+      '<intent>意图：林雾进入旧书店打听线索。</intent>',
+      '<staging>时空锚点：傍晚旧书店，木门铃铛轻响。</staging>',
+      '<subtext>### 老板\n暗藏戒心但表面如常。</subtext>',
+      '<beats>### 老板\n擦拭柜台抬头寒暄，顺口提起半年前有人来典当过同款怀表。</beats>',
+      '<forbid>禁止直接一口气抖出全部真相｜改为只露出一角线索让主角追问，保证整体悬疑推进节奏稳定且符合本轮最小有效字数校验要求，这里补充场景细节以确保通过一次提取验证。</forbid>',
+      '<continuity>旧书店线开启</continuity>',
+    ].join('\n');
+  },
+});
+assert.ok(Array.isArray(capturedDirectionMsgs) && capturedDirectionMsgs.length >= 2);
+assert.equal(capturedDirectionMsgs[capturedDirectionMsgs.length - 1].role, 'user', 'Trailing message must remain user');
+assert.ok(
+  capturedDirectionMsgs[capturedDirectionMsgs.length - 2].content.includes('<story_direction>')
+    && capturedDirectionMsgs[capturedDirectionMsgs.length - 2].content.includes('悬疑推理'),
+  'Auto-injected <story_direction> must appear before the final user message',
+);
+assert.ok(
+  dirRun.finalDirective.includes('【本场故事基调与推进倾向】')
+    && dirRun.finalDirective.indexOf('【本场故事基调与推进倾向】') < dirRun.finalDirective.lastIndexOf('</director_brief>'),
+  'injectToFinal must cleanly place direction summary inside </director_brief>',
+);
+
+// Explicit {{storyDirection}} slot should replace in-place without duplicate auto-injection
+const explicitSlotMsgs = buildTaskMessages(
+  {
+    promptGroup: [
+      { role: 'SYSTEM', content: '自定义基调区：\n{{storyDirection}}' },
+      { role: 'USER', content: '$8' },
+    ],
+  },
+  { $8: '开始' },
+  {},
+  { userName: 'U', charName: 'C', customForbid: '', storyDirection: overrideDir.text },
+);
+assert.equal(explicitSlotMsgs.length, 2, 'Explicit {{storyDirection}} must not append duplicate system message');
+assert.ok(explicitSlotMsgs[0].content.includes('悬疑推理'));
+assert.ok(!explicitSlotMsgs[0].content.includes('<story_direction>'));
+
+// When direction is empty, no <story_direction> block is injected at all
+const emptyDirMsgs = buildTaskMessages(
+  studioPreset.plotTasks[0],
+  { $U: 'U', $C: 'C', $1: '', $5: '', $7: '', $8: '测试' },
+  {},
+  { userName: 'U', charName: 'C', customForbid: '', storyDirection: '' },
+);
+assert.ok(!emptyDirMsgs.some(m => m.content.includes('<story_direction>')), 'Empty direction must add zero prompt overhead');
+
+// Regenerate floor cache must invalidate when storyDirection changes
+const prevStGlobal = globalThis.SillyTavern;
+const mockMeta = {};
+globalThis.SillyTavern = {
+  getContext: () => ({
+    chatMetadata: mockMeta,
+    saveMetadataDebounced: () => {},
+  }),
+};
+saveFloorPlanRecord(5, {
+  presetId: 'director-studio',
+  presetName: 'Studio',
+  userInput: '同一句输入',
+  storyDirectionKey: 'toneA|final:0',
+  storyDirectionPreview: '- 故事基调：日常治愈',
+  finalDirective: '旧规划结果',
+});
+assert.ok(getCachedPlanForFloor(5, '同一句输入', 'toneA|final:0'), 'Same input + same direction should hit cache');
+assert.equal(getCachedPlanForFloor(5, '同一句输入', 'toneB|final:0'), null, 'Changed direction must invalidate floor cache');
+if (prevStGlobal === undefined) delete globalThis.SillyTavern;
+else globalThis.SillyTavern = prevStGlobal;
+
 // 6. Open-source hygiene & mobile responsive layout guards
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const uiSource = fs.readFileSync(path.join(rootDir, 'src', 'ui.js'), 'utf8');
 assert.ok(!uiSource.includes('<script>'), 'UI template must not contain unescaped <script>');
 assert.ok(!uiSource.includes('<style>'), 'UI template must not contain unescaped <style>');
 assert.ok(uiSource.includes('data-page="model"'));
+assert.ok(uiSource.includes('dp_tone_chips'), 'UI must include story tone chips container');
+assert.ok(uiSource.includes('dp_dir_tendency'), 'UI must include story tendency textarea');
 assert.ok(uiSource.includes('dp_mobile_close_btn'), 'Mobile header must include close button');
 assert.ok(uiSource.includes('dp_mobile_update_btn'), 'Mobile header must include update button');
 

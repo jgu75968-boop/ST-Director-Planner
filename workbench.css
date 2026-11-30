@@ -884,6 +884,100 @@ svg {
   font-size: 13.5px;
 }
 
+/* ========== Story Direction & Tone Chips ========== */
+.dp-dir-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dp-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--dp-bg);
+  border: 1px solid var(--dp-line);
+  gap: 3px;
+  max-width: 100%;
+}
+
+.dp-seg-btn {
+  padding: 5px 11px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dp-ink-soft);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.dp-seg-btn:hover {
+  color: var(--dp-ink);
+}
+
+.dp-seg-btn.is-active {
+  background: var(--dp-accent-soft);
+  border-color: var(--dp-accent);
+  color: var(--dp-accent);
+}
+
+.dp-dir-notice {
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: var(--dp-surface-2);
+  border: 1px dashed var(--dp-line-strong);
+  color: var(--dp-ink-soft);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.dp-tone-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.dp-tone-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--dp-line-strong);
+  background: var(--dp-surface-2);
+  color: var(--dp-ink-soft);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+.dp-tone-chip:hover:not(:disabled) {
+  border-color: var(--dp-accent);
+  color: var(--dp-ink);
+}
+
+.dp-tone-chip.is-selected {
+  background: var(--dp-accent-soft);
+  border-color: var(--dp-accent);
+  color: var(--dp-accent);
+  font-weight: 700;
+}
+
+.dp-tone-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* ========== Floating Orb & Progress Capsule ========== */
 .dp-orb {
   position: fixed;
@@ -1158,6 +1252,20 @@ svg {
     font-size: 12.5px;
     white-space: normal;
     text-align: center;
+  }
+
+  .dp-tone-chips {
+    gap: 6px;
+  }
+
+  .dp-tone-chip {
+    padding: 5px 10px;
+    font-size: 12px;
+  }
+
+  .dp-seg-btn {
+    padding: 5px 9px;
+    font-size: 12px;
   }
 
   .dp-budget-meta,

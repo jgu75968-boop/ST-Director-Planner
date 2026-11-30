@@ -27,7 +27,7 @@ const AFFINITY_OUTER_LABELS = {
 };
 
 export function getStContext() {
-  return window.SillyTavern?.getContext?.() ?? null;
+  return globalThis.SillyTavern?.getContext?.() ?? null;
 }
 
 /**

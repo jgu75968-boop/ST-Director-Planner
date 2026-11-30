@@ -17,6 +17,7 @@ import {
   getCachedPlanForFloor,
   getPreviousInjectedTags,
   pruneRecordsBeyondChatLength,
+  resolveEffectiveStoryDirection,
   saveFloorPlanRecord,
 } from './state-store.js';
 import {
@@ -106,7 +107,12 @@ function deliverDirectiveToProseModel(ctx, coreChat, directiveText, preset, sett
   return 'extension_prompt';
 }
 
-export function buildTaskMessages(task, slots, previousTags, { userName, charName, customForbid, knownTags = [] }) {
+export function buildTaskMessages(
+  task,
+  slots,
+  previousTags,
+  { userName, charName, customForbid, storyDirection = '', knownTags = [] },
+) {
   const scope = {
     userName,
     charName,
@@ -115,9 +121,12 @@ export function buildTaskMessages(task, slots, previousTags, { userName, charNam
     date: new Date().toISOString().slice(0, 10),
   };
 
+  const trimmedDirection = String(storyDirection || '').trim();
   const tagMap = {
     ...previousTags,
     customForbid: String(customForbid || '').trim() || '（未设置额外全局禁止清单）',
+    storyDirection: trimmedDirection || '（未额外指定，顺应角色设定与当前剧情自然发展）',
+    storyTone: trimmedDirection || '（未额外指定，顺应角色设定与当前剧情自然发展）',
   };
 
   // Fill any declared cross-turn tags that have no prior value yet (e.g., first turn)
@@ -133,6 +142,9 @@ export function buildTaskMessages(task, slots, previousTags, { userName, charNam
   }
 
   const promptGroup = Array.isArray(task?.promptGroup) ? task.promptGroup : [];
+  const hasExplicitDirectionSlot = promptGroup.some(
+    item => typeof item?.content === 'string' && /\{\{\s*(storyDirection|storyTone)\s*\}\}/.test(item.content),
+  );
   const messages = [];
   const consumedLargeSlots = new Set();
 
@@ -148,10 +160,30 @@ export function buildTaskMessages(task, slots, previousTags, { userName, charNam
     }
   }
 
+  // Auto-inject <story_direction> for built-in and imported external presets alike when user set tone/tendency
+  if (trimmedDirection && !hasExplicitDirectionSlot) {
+    const directionMsg = {
+      role: 'system',
+      content: [
+        '<story_direction>',
+        '# 玩家指定的故事基调与剧情发展倾向',
+        '请在严格遵守角色真实人设、空间物理边界与信息防全知防火墙的前提下，将以下基调与倾向自然融入本场氛围、人物互动张力、镜头节拍与伏笔推进中（切忌生硬说教或破坏人设强行转折）：',
+        trimmedDirection,
+        '</story_direction>',
+      ].join('\n'),
+    };
+    const lastIdx = messages.length - 1;
+    if (lastIdx >= 0 && messages[lastIdx].role === 'user') {
+      messages.splice(lastIdx, 0, directionMsg);
+    } else {
+      messages.push(directionMsg);
+    }
+  }
+
   return messages;
 }
 
-function buildFinalDirective(preset, slots, extractedTags, settings) {
+function buildFinalDirective(preset, slots, extractedTags, settings, effectiveDirection = null) {
   let template = String(preset?.finalSystemDirective || '').trim();
   if (!template) {
     const blocks = Object.entries(extractedTags)
@@ -163,6 +195,19 @@ function buildFinalDirective(preset, slots, extractedTags, settings) {
   let directive = replaceSlots(template, slots, extractedTags);
   // Strip any empty remaining tag placeholders so正文模型 doesn't see raw {{recall}}
   directive = directive.replace(/\{\{\s*[A-Za-z0-9_.-]+\s*\}\}/g, '').replace(/\n{3,}/g, '\n\n').trim();
+
+  if (effectiveDirection?.direction?.injectToFinal && effectiveDirection?.compactText) {
+    const dirBlock = `【本场故事基调与推进倾向】\n${effectiveDirection.compactText}`;
+    if (!directive.includes(effectiveDirection.compactText)) {
+      const closeTag = '</director_brief>';
+      const closeIdx = directive.lastIndexOf(closeTag);
+      if (closeIdx >= 0) {
+        directive = `${directive.slice(0, closeIdx).trimEnd()}\n\n${dirBlock}\n${directive.slice(closeIdx)}`.trim();
+      } else {
+        directive = `${directive}\n\n${dirBlock}`.trim();
+      }
+    }
+  }
 
   if (settings?.appendCustomForbidToFinal && String(settings.customForbidRules || '').trim()) {
     const customBlock = String(settings.customForbidRules).trim();
@@ -184,6 +229,7 @@ export async function executePresetPipeline({
   userName = 'User',
   charName = 'Character',
   settings,
+  storyDirection = null,
   callApi,
   signal,
   onProgress,
@@ -195,6 +241,10 @@ export async function executePresetPipeline({
   if (!enabledTasks.length) {
     throw new Error('当前预设没有启用的规划任务。');
   }
+
+  const effectiveDirection = storyDirection && typeof storyDirection === 'object' && 'text' in storyDirection
+    ? storyDirection
+    : resolveEffectiveStoryDirection(settings, storyDirection);
 
   const mergedExtracted = {};
   const currentTurnInjected = {};
@@ -220,6 +270,7 @@ export async function executePresetPipeline({
       userName,
       charName,
       customForbid: settings?.customForbidRules,
+      storyDirection: effectiveDirection.text,
       knownTags: [...presetKnownTags, ...extractTagNames, ...injectTagNames],
     });
 
@@ -306,7 +357,7 @@ export async function executePresetPipeline({
   }
 
   const finalInjectedTags = { ...previousTags, ...currentTurnInjected };
-  const finalDirective = buildFinalDirective(preset, slots, mergedExtracted, settings);
+  const finalDirective = buildFinalDirective(preset, slots, mergedExtracted, settings, effectiveDirection);
   return {
     extractedTags: mergedExtracted,
     injectedTags: finalInjectedTags,
@@ -374,18 +425,23 @@ export async function inspectCurrentPromptBudget() {
   const effectiveChat = ctx.chat || [];
 
   const assembled = await assembleSlotsForChat(ctx, effectiveChat, preset, settings);
+  const effectiveDirection = resolveEffectiveStoryDirection(settings);
   const firstTask = (preset.plotTasks || []).find(t => t && t.enabled !== false) || preset.plotTasks?.[0];
   const messages = firstTask
     ? buildTaskMessages(firstTask, assembled.slots, assembled.previousTags, {
         userName: assembled.userName,
         charName: assembled.charName,
         customForbid: settings.customForbidRules,
+        storyDirection: effectiveDirection.text,
       })
     : [];
 
   const totalText = messages.map(m => m.content).join('\n');
   const prevStateText = Object.values(assembled.previousTags || {}).filter(Boolean).join('\n');
-  const slotsCharsSum = Object.values(assembled.slots).reduce((s, v) => s + String(v || '').length, 0) + prevStateText.length;
+  const directionText = effectiveDirection.text || '';
+  const slotsCharsSum = Object.values(assembled.slots).reduce((s, v) => s + String(v || '').length, 0)
+    + prevStateText.length
+    + directionText.length;
   const templateChars = Math.max(0, totalText.length - slotsCharsSum);
 
   const rowsSpec = [
@@ -396,6 +452,13 @@ export async function inspectCurrentPromptBudget() {
     { key: '$U 主角人设', text: assembled.slots.$U, note: '' },
     { key: '$8 本轮用户输入', text: assembled.slots.$8, note: '' },
     { key: '跨轮状态 {{...}}', text: prevStateText, note: `${Object.keys(assembled.previousTags || {}).length} 项` },
+    ...(directionText
+      ? [{
+          key: '故事基调与倾向',
+          text: directionText,
+          note: effectiveDirection.source === 'chat' ? '当前对话专属' : '全局默认',
+        }]
+      : []),
     { key: '预设固定模板/规则', text: ' '.repeat(templateChars), fixedChars: templateChars, note: `${messages.length} 条消息` },
   ];
 
@@ -445,9 +508,14 @@ export async function runPlanningForCurrentChat({
     return { skipped: true, reason: '未检测到最新的玩家输入消息。' };
   }
 
+  const effectiveDirection = resolveEffectiveStoryDirection(settings);
+  const storyDirectionKey = effectiveDirection.text
+    ? `${effectiveDirection.text}|final:${effectiveDirection.direction.injectToFinal ? 1 : 0}`
+    : '';
+
   const isRegenOrSwipe = type === 'regenerate' || type === 'swipe';
   if (!forceRerun && isRegenOrSwipe && settings.regenerateBehavior === 'reuse') {
-    const cached = getCachedPlanForFloor(quickChat.targetFloorIndex, quickChat.slot8);
+    const cached = getCachedPlanForFloor(quickChat.targetFloorIndex, quickChat.slot8, storyDirectionKey);
     if (cached) {
       return {
         skipped: false,
@@ -455,6 +523,8 @@ export async function runPlanningForCurrentChat({
         targetFloorIndex: quickChat.targetFloorIndex,
         preset,
         userInput: quickChat.slot8,
+        storyDirectionKey,
+        storyDirectionPreview: cached.storyDirectionPreview || effectiveDirection.compactText,
         memorySourceUsed: cached.memorySourceUsed || 'cached',
         estimatedInputTokens: cached.estimatedInputTokens || 0,
         extractedTags: cached.extractedTags || {},
@@ -473,6 +543,7 @@ export async function runPlanningForCurrentChat({
         userName: assembled.userName,
         charName: assembled.charName,
         customForbid: settings.customForbidRules,
+        storyDirection: effectiveDirection.text,
       }).map(m => m.content).join('\n')
     : '';
   const estimatedInputTokens = await estimateTokens(ctx, previewText);
@@ -484,6 +555,7 @@ export async function runPlanningForCurrentChat({
     userName: assembled.userName,
     charName: assembled.charName,
     settings,
+    storyDirection: effectiveDirection,
     signal,
     callApi: (messages, opts) => requestPlannerCompletion(settings, messages, opts),
     onProgress: progress => {
@@ -503,6 +575,8 @@ export async function runPlanningForCurrentChat({
     memorySourceUsed: assembled.mem.sourceUsed,
     estimatedInputTokens,
     userInput: assembled.slot8,
+    storyDirectionKey,
+    storyDirectionPreview: effectiveDirection.compactText,
     extractedTags: result.extractedTags,
     injectedTags: result.injectedTags,
     finalDirective: result.finalDirective,
@@ -517,6 +591,8 @@ export async function runPlanningForCurrentChat({
     targetFloorIndex: assembled.targetFloorIndex,
     preset,
     userInput: assembled.slot8,
+    storyDirectionKey,
+    storyDirectionPreview: effectiveDirection.compactText,
     memorySourceUsed: assembled.mem.sourceUsed,
     estimatedInputTokens,
     ...result,
@@ -571,6 +647,8 @@ export async function interceptGeneration(chat, _contextSize, abort, type) {
             memorySourceUsed: planResult.memorySourceUsed,
             estimatedInputTokens: planResult.estimatedInputTokens,
             userInput: planResult.userInput,
+            storyDirectionKey: planResult.storyDirectionKey || '',
+            storyDirectionPreview: planResult.storyDirectionPreview || '',
             extractedTags: planResult.extractedTags,
             injectedTags: planResult.injectedTags,
             finalDirective: editedDirective,

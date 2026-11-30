@@ -32,6 +32,66 @@ export const DEFAULT_CONTEXT_EXCLUDE_RULES = Object.freeze([
   { start: '<script', end: '</script>' },
 ]);
 
+export const STORY_TONE_PRESETS = Object.freeze([
+  { id: 'slice_of_life', label: '日常治愈', hint: '轻松生活流，放大烟火气、细节默契与温情互动' },
+  { id: 'light_comedy', label: '轻松喜剧', hint: '幽默调侃、反差感与轻快节奏，减少沉重压抑' },
+  { id: 'slow_burn', label: '慢热细腻', hint: '拉长情感与关系铺垫，重视留白、微动作与心理层次' },
+  { id: 'sweet_romance', label: '甜宠升温', hint: '偏向双向奔赴与暧昧心动，减少无谓误会与刻意虐点' },
+  { id: 'hot_blooded', label: '热血成长', hint: '注重目标感、突破蜕变与并肩作战的爽快高光' },
+  { id: 'mystery', label: '悬疑推理', hint: '强化线索铺陈、反转伏笔与步步逼近的未知感' },
+  { id: 'intrigue', label: '权谋博弈', hint: '侧重利益权衡、阵营试探、台面暗涌与多方算计' },
+  { id: 'dark_tense', label: '暗黑压抑', hint: '强调危机四伏、代价感、道德灰度与紧张氛围' },
+  { id: 'angst_tension', label: '虐恋张力', hint: '强化立场冲突、隐忍克制、遗憾拉扯与情绪爆发' },
+  { id: 'adventure', label: '公路冒险', hint: '侧重探索未知、异域风物与旅途中的奇遇抉择' },
+  { id: 'ensemble_drama', label: '群像正剧', hint: '写实克制，多角色各有独立立场与平行支线推进' },
+  { id: 'fast_paced', label: '节奏加快', hint: '减少原地打转，每轮推进明确事件与局势变化' },
+]);
+
+export function createEmptyStoryDirection() {
+  return {
+    tones: [],
+    customTendency: '',
+    injectToFinal: false,
+  };
+}
+
+export function normalizeStoryDirection(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const validIds = new Set(STORY_TONE_PRESETS.map(t => t.id));
+  const tones = Array.isArray(src.tones)
+    ? [...new Set(src.tones.map(x => String(x || '').trim()).filter(id => validIds.has(id)))]
+    : [];
+  const customTendency = String(src.customTendency ?? '');
+  const injectToFinal = Boolean(src.injectToFinal);
+  return { tones, customTendency, injectToFinal };
+}
+
+export function hasStoryDirectionContent(direction) {
+  const norm = normalizeStoryDirection(direction);
+  return norm.tones.length > 0 || norm.customTendency.trim().length > 0;
+}
+
+export function formatStoryDirectionText(direction, { compact = false } = {}) {
+  const norm = normalizeStoryDirection(direction);
+  const trimmedTendency = norm.customTendency.trim();
+  if (!norm.tones.length && !trimmedTendency) return '';
+
+  const lines = [];
+  if (norm.tones.length) {
+    const toneParts = norm.tones
+      .map(id => STORY_TONE_PRESETS.find(t => t.id === id))
+      .filter(Boolean)
+      .map(t => (compact ? t.label : `${t.label}（${t.hint}）`));
+    if (toneParts.length) {
+      lines.push(`- 故事基调：${toneParts.join('；')}`);
+    }
+  }
+  if (trimmedTendency) {
+    lines.push(`- 发展倾向与补充要求：${trimmedTendency}`);
+  }
+  return lines.join('\n');
+}
+
 export const DEFAULT_CUSTOM_FORBID_RULES = [
   '【玩家主体边界】严禁代写或抢演 {{user}} 的台词、决定、心理独白与后续行动；角色只对 {{user}} 已经表露出的可见言行作出回应，不给 {{user}} 强加未表达的动机。',
   '【防全知与马甲隔离】严禁把角色卡/世界书中的隐藏身份、双重马甲、真实目的或未揭晓关联，当成 {{user}} 或不知情角色已经知道的事实；若 {{user}} 只是直觉奇怪或觉得眼熟，绝不可偷换成怀疑身份、试探破绽或联想到未公开的真实人物。',
@@ -551,6 +611,7 @@ export function createDefaultSettings() {
     clearInjectionAfterGeneration: true,
     customForbidRules: DEFAULT_CUSTOM_FORBID_RULES,
     appendCustomForbidToFinal: false,
+    storyDirection: createEmptyStoryDirection(),
     activePresetId: 'director-studio',
     presets: [createStudioDirectorPreset(), createDirectorDefaultPreset(), createFastDirectorPreset()],
     ui: {

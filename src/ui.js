@@ -1,5 +1,10 @@
 import { fetchCustomApiModels, listConnectionProfiles, testPlannerConnection } from './api-client.js';
-import { PROSE_PRESET_PROTOCOL_SNIPPET } from './defaults.js';
+import {
+  PROSE_PRESET_PROTOCOL_SNIPPET,
+  STORY_TONE_PRESETS,
+  createEmptyStoryDirection,
+  normalizeStoryDirection,
+} from './defaults.js';
 import {
   CURRENT_VERSION,
   REPO_URL,
@@ -23,7 +28,11 @@ import {
 } from './settings-store.js';
 import {
   clearChatPlanRecords,
+  getChatStoryDirection,
+  hasActiveChatMetadata,
   listRecentPlanRecords,
+  resolveEffectiveStoryDirection,
+  saveChatStoryDirection,
 } from './state-store.js';
 import { normalizeImportedPlotPresets } from './template-engine.js';
 
@@ -87,6 +96,7 @@ let escHandler = null;
 let fetchedCustomModels = [];
 let latestRemoteVersion = '';
 let updateCheckDone = false;
+let directionScope = 'chat'; // 'chat' | 'global'
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -201,6 +211,43 @@ function renderWorkbenchMarkup() {
                 <button type="button" class="dp-btn" id="dp_btn_dry_run">试跑本轮规划</button>
                 <button type="button" class="dp-btn" id="dp_btn_test_api">测试规划模型连通</button>
               </div>
+            </div>
+
+            <div class="dp-card">
+              <div class="dp-card-head">
+                <div>
+                  <div class="dp-card-title">故事基调与剧情发展倾向</div>
+                  <div class="dp-card-desc">为前置导演指定当前篇章的氛围底色与推进偏好；留空则顺应原设定自然发展，不占额外 Token，兼容内置及外部导入预设。</div>
+                </div>
+                <span class="dp-pill" id="dp_dir_status_pill">
+                  <span class="dp-pill-dot"></span>
+                  <span id="dp_dir_status_text">自然发展</span>
+                </span>
+              </div>
+
+              <div class="dp-dir-toolbar">
+                <div class="dp-seg" role="tablist" aria-label="基调作用域">
+                  <button type="button" class="dp-seg-btn is-active" id="dp_dir_scope_chat" data-dir-scope="chat">当前对话专属</button>
+                  <button type="button" class="dp-seg-btn" id="dp_dir_scope_global" data-dir-scope="global">全局默认</button>
+                </div>
+                <button type="button" class="dp-btn dp-btn-sm" id="dp_dir_clear_btn">清空本栏</button>
+              </div>
+
+              <div class="dp-dir-notice" id="dp_dir_notice" style="display:none;"></div>
+
+              <div class="dp-field">
+                <label>快捷基调标签（可多选，点击切换；悬停查看说明）</label>
+                <div class="dp-tone-chips" id="dp_tone_chips">
+                  ${STORY_TONE_PRESETS.map(t => `<button type="button" class="dp-tone-chip" data-tone-id="${escapeHtml(t.id)}" title="${escapeHtml(t.hint)}">${escapeHtml(t.label)}</button>`).join('')}
+                </div>
+              </div>
+
+              <div class="dp-field">
+                <label for="dp_dir_tendency">自定义故事发展倾向与阶段要求（自由填写）</label>
+                <textarea id="dp_dir_tendency" class="dp-textarea" rows="3" placeholder="例如：本篇章先走轻松校园日常与人物默契升温，暂不空降重大危机；在配角闲聊里顺带暗埋旧案线索..."></textarea>
+              </div>
+
+              ${makeSwitchRow('dp_dir_inject_final', '同时将基调摘要透传给正文模型', '默认仅指导前置导演规划分镜与节拍；开启后会同步附到导演指令末尾，让正文模型直接感知基调')}
             </div>
 
             <div class="dp-card">
@@ -729,6 +776,90 @@ function syncVisibility(settings) {
   }
 }
 
+function syncStoryDirectionFields(settings = getSettings()) {
+  if (!shadowRoot) return;
+  const hasChat = hasActiveChatMetadata();
+  const isChatScope = directionScope === 'chat';
+
+  shadowRoot.querySelectorAll('[data-dir-scope]').forEach(btn => {
+    btn.classList.toggle('is-active', btn.dataset.dirScope === directionScope);
+  });
+
+  const editing = isChatScope
+    ? getChatStoryDirection()
+    : normalizeStoryDirection(settings.storyDirection);
+  const selectedSet = new Set(editing.tones);
+
+  const disabledForNoChat = isChatScope && !hasChat;
+  shadowRoot.querySelectorAll('#dp_tone_chips .dp-tone-chip').forEach(btn => {
+    const toneId = btn.dataset.toneId;
+    btn.classList.toggle('is-selected', selectedSet.has(toneId));
+    btn.disabled = disabledForNoChat;
+  });
+
+  const tendencyEl = q('dp_dir_tendency');
+  if (tendencyEl) {
+    if (shadowRoot.activeElement !== tendencyEl && tendencyEl.value !== editing.customTendency) {
+      tendencyEl.value = editing.customTendency;
+    }
+    tendencyEl.disabled = disabledForNoChat;
+  }
+
+  const injectFinalEl = q('dp_dir_inject_final');
+  if (injectFinalEl) {
+    injectFinalEl.checked = Boolean(editing.injectToFinal);
+    injectFinalEl.disabled = disabledForNoChat;
+  }
+
+  const clearBtn = q('dp_dir_clear_btn');
+  if (clearBtn) {
+    clearBtn.disabled = disabledForNoChat;
+  }
+
+  const effective = resolveEffectiveStoryDirection(settings);
+  const pill = q('dp_dir_status_pill');
+  const pillText = q('dp_dir_status_text');
+  if (pill && pillText) {
+    pill.classList.toggle('is-ok', effective.source !== 'none');
+    if (effective.source === 'chat') {
+      pillText.textContent = '当前对话生效';
+    } else if (effective.source === 'global') {
+      pillText.textContent = '使用全局默认';
+    } else {
+      pillText.textContent = '自然发展';
+    }
+  }
+
+  const notice = q('dp_dir_notice');
+  if (notice) {
+    if (disabledForNoChat) {
+      notice.textContent = '当前未进入具体聊天，进入角色对话后可保存「当前对话专属」基调；也可先切到「全局默认」配置。';
+      notice.style.display = '';
+    } else if (isChatScope && effective.source === 'global') {
+      notice.textContent = '当前对话尚未单独设定，规划时将自动沿用「全局默认」基调；填写本栏即可覆盖当前对话。';
+      notice.style.display = '';
+    } else {
+      notice.textContent = '';
+      notice.style.display = 'none';
+    }
+  }
+}
+
+function saveStoryDirectionChange(updater) {
+  const settings = getSettings();
+  if (directionScope === 'chat') {
+    if (!hasActiveChatMetadata()) return;
+    const cur = getChatStoryDirection();
+    const next = normalizeStoryDirection(updater(cur) || cur);
+    saveChatStoryDirection(next);
+  } else {
+    const cur = normalizeStoryDirection(settings.storyDirection);
+    settings.storyDirection = normalizeStoryDirection(updater(cur) || cur);
+    saveSettings();
+  }
+  syncStoryDirectionFields(settings);
+}
+
 export function syncUiFromSettings() {
   if (!shadowRoot) return;
   const settings = getSettings();
@@ -791,6 +922,7 @@ export function syncUiFromSettings() {
 
   applyTheme(settings.ui?.theme || 'studio');
   syncPresetEditorFields();
+  syncStoryDirectionFields(settings);
   syncVisibility(settings);
   syncEntryIndicators(settings);
   refreshMemoryStatusBadge();
@@ -856,6 +988,7 @@ function renderHistoryList() {
         </summary>
         <div class="dp-history-body">
           <div class="dp-card-desc" style="margin-top:10px;">用户输入：${escapeHtml(r.userInputPreview || '')}</div>
+          ${r.storyDirectionPreview ? `<div class="dp-card-desc">故事基调：${escapeHtml(r.storyDirectionPreview)}</div>` : ''}
           <div class="dp-field">
             <label>注入正文的导演指令</label>
             <pre class="dp-pre">${escapeHtml(r.finalDirective || '')}</pre>
@@ -1023,7 +1156,7 @@ function openPromptGroupEditorModal() {
   }
 
   const bodyHtml = `
-    <div class="dp-card-desc">支持角色 SYSTEM / USER / assistant，支持 $U(人设) / $C(角色卡) / $1(世界书) / $5(外部记忆) / $7(前文) / $8(本轮输入)、{{tag}} 与 EJS &lt;%- userName %&gt;。</div>
+    <div class="dp-card-desc">支持角色 SYSTEM / USER / assistant，支持 $U(人设) / $C(角色卡) / $1(世界书) / $5(外部记忆) / $7(前文) / $8(本轮输入)、{{storyDirection}}、{{tag}} 与 EJS &lt;%- userName %&gt;。</div>
     <textarea id="dp_pg_json" class="dp-textarea dp-mono" rows="18">${escapeHtml(JSON.stringify(task.promptGroup || [], null, 2))}</textarea>
   `;
 
@@ -1379,6 +1512,51 @@ function bindWorkbenchEvents() {
     const s = getSettings();
     s.appendCustomForbidToFinal = e.target.checked;
     saveSettings();
+  });
+
+  shadowRoot?.querySelectorAll('[data-dir-scope]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const scope = btn.dataset.dirScope === 'global' ? 'global' : 'chat';
+      directionScope = scope;
+      const tendencyEl = q('dp_dir_tendency');
+      if (tendencyEl && shadowRoot.activeElement === tendencyEl) {
+        tendencyEl.blur();
+      }
+      syncStoryDirectionFields();
+    });
+  });
+
+  q('dp_tone_chips')?.addEventListener('click', e => {
+    const btn = e.target?.closest?.('.dp-tone-chip');
+    if (!btn || btn.disabled) return;
+    const toneId = btn.dataset.toneId;
+    if (!toneId) return;
+    saveStoryDirectionChange(cur => {
+      const nextTones = cur.tones.includes(toneId)
+        ? cur.tones.filter(id => id !== toneId)
+        : [...cur.tones, toneId];
+      return { ...cur, tones: nextTones };
+    });
+  });
+
+  on('dp_dir_tendency', 'input', e => {
+    saveStoryDirectionChange(cur => ({ ...cur, customTendency: e.target.value }));
+  });
+  on('dp_dir_tendency', 'change', e => {
+    const trimmed = String(e.target.value || '').trim();
+    saveStoryDirectionChange(cur => ({ ...cur, customTendency: trimmed }));
+  });
+  on('dp_dir_inject_final', 'change', e => {
+    saveStoryDirectionChange(cur => ({ ...cur, injectToFinal: e.target.checked }));
+  });
+  on('dp_dir_clear_btn', 'click', () => {
+    const tendencyEl = q('dp_dir_tendency');
+    if (tendencyEl) tendencyEl.value = '';
+    saveStoryDirectionChange(() => createEmptyStoryDirection());
+    window.toastr?.info?.(
+      directionScope === 'chat' ? '已清空当前对话的故事基调与倾向。' : '已清空全局默认故事基调与倾向。',
+      '剧情导演',
+    );
   });
 
   const bindTrig = (id, key) => {

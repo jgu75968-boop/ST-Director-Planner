@@ -1,4 +1,10 @@
-import { CHAT_META_KEY } from './defaults.js';
+import {
+  CHAT_META_KEY,
+  createEmptyStoryDirection,
+  formatStoryDirectionText,
+  hasStoryDirectionContent,
+  normalizeStoryDirection,
+} from './defaults.js';
 import { getStContext } from './memory-bridge.js';
 
 function ensureChatStateContainer() {
@@ -8,13 +14,68 @@ function ensureChatStateContainer() {
     ctx.chatMetadata[CHAT_META_KEY] = {
       version: 1,
       records: {},
+      storyDirection: createEmptyStoryDirection(),
     };
   }
   const container = ctx.chatMetadata[CHAT_META_KEY];
   if (!container.records || typeof container.records !== 'object') {
     container.records = {};
   }
+  if (!container.storyDirection || typeof container.storyDirection !== 'object') {
+    container.storyDirection = createEmptyStoryDirection();
+  }
   return container;
+}
+
+export function hasActiveChatMetadata() {
+  const ctx = getStContext();
+  return Boolean(ctx && ctx.chatMetadata);
+}
+
+export function getChatStoryDirection() {
+  const container = ensureChatStateContainer();
+  if (!container) return createEmptyStoryDirection();
+  return normalizeStoryDirection(container.storyDirection);
+}
+
+export function saveChatStoryDirection(direction) {
+  const ctx = getStContext();
+  const container = ensureChatStateContainer();
+  if (!container) return false;
+  container.storyDirection = normalizeStoryDirection(direction);
+  ctx?.saveMetadataDebounced?.();
+  return true;
+}
+
+export function resolveEffectiveStoryDirection(settings, chatDirectionOverride = null) {
+  const chatDir = chatDirectionOverride !== null
+    ? normalizeStoryDirection(chatDirectionOverride)
+    : getChatStoryDirection();
+  if (hasStoryDirectionContent(chatDir)) {
+    return {
+      source: 'chat',
+      direction: chatDir,
+      text: formatStoryDirectionText(chatDir),
+      compactText: formatStoryDirectionText(chatDir, { compact: true }),
+    };
+  }
+
+  const globalDir = normalizeStoryDirection(settings?.storyDirection);
+  if (hasStoryDirectionContent(globalDir)) {
+    return {
+      source: 'global',
+      direction: globalDir,
+      text: formatStoryDirectionText(globalDir),
+      compactText: formatStoryDirectionText(globalDir, { compact: true }),
+    };
+  }
+
+  return {
+    source: 'none',
+    direction: createEmptyStoryDirection(),
+    text: '',
+    compactText: '',
+  };
 }
 
 export function hashInputText(text) {
@@ -85,7 +146,7 @@ export function getPreviousInjectedTags(targetFloorIndex) {
   return sanitizeInjectedTagMap(structuredClone(entries[0].rec.injectedTags));
 }
 
-export function getCachedPlanForFloor(targetFloorIndex, userInput) {
+export function getCachedPlanForFloor(targetFloorIndex, userInput, directionKey = '') {
   const container = ensureChatStateContainer();
   if (!container) return null;
 
@@ -95,6 +156,14 @@ export function getCachedPlanForFloor(targetFloorIndex, userInput) {
   }
 
   if (rec.userInputHash && rec.userInputHash !== hashInputText(userInput)) {
+    return null;
+  }
+
+  const currentDirHash = hashInputText(directionKey);
+  if (typeof rec.directionHash === 'string' && rec.directionHash !== currentDirHash) {
+    return null;
+  }
+  if (rec.directionHash === undefined && directionKey) {
     return null;
   }
 
@@ -115,6 +184,8 @@ export function saveFloorPlanRecord(targetFloorIndex, record) {
     estimatedInputTokens: Number(record.estimatedInputTokens) || 0,
     userInputPreview: String(record.userInput || '').slice(0, 160),
     userInputHash: hashInputText(record.userInput || ''),
+    directionHash: hashInputText(record.storyDirectionKey || ''),
+    storyDirectionPreview: String(record.storyDirectionPreview || '').slice(0, 240),
     extractedTags: record.extractedTags || {},
     injectedTags: record.injectedTags || {},
     finalDirective: record.finalDirective || '',
