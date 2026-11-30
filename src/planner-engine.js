@@ -197,7 +197,7 @@ export async function executePresetPipeline({
   }
 
   const mergedExtracted = {};
-  const mergedInjected = { ...previousTags };
+  const currentTurnInjected = {};
   const rawOutputs = [];
   const startedAt = Date.now();
 
@@ -214,7 +214,9 @@ export async function executePresetPipeline({
     const minLength = Math.max(0, Number(task.minLength ?? preset.minLength ?? 0));
     const maxRetries = Math.max(0, Math.min(5, Number(task.maxRetries ?? 2)));
 
-    const messages = buildTaskMessages(task, slots, mergedInjected, {
+    // Task sees previous turn's state, overlaid with any tags already produced by earlier tasks in THIS turn
+    const visibleInjected = { ...previousTags, ...currentTurnInjected };
+    const messages = buildTaskMessages(task, slots, visibleInjected, {
       userName,
       charName,
       customForbid: settings?.customForbidRules,
@@ -286,11 +288,13 @@ export async function executePresetPipeline({
         ? v
         : `${mergedExtracted[k]}\n\n${v}`;
     }
+    // Cross-turn state tags must REPLACE the previous turn's snapshot rather than snowballing every turn;
+    // mergeMode ('append' vs 'replace') only applies across multiple tasks within the SAME turn.
     for (const [k, v] of Object.entries(taskInjected)) {
       if (!v) continue;
-      mergedInjected[k] = mergeMode === 'replace' || !mergedInjected[k]
+      currentTurnInjected[k] = mergeMode === 'replace' || !currentTurnInjected[k]
         ? v
-        : `${mergedInjected[k]}\n\n${v}`;
+        : `${currentTurnInjected[k]}\n\n${v}`;
     }
 
     rawOutputs.push({
@@ -301,10 +305,11 @@ export async function executePresetPipeline({
     });
   }
 
+  const finalInjectedTags = { ...previousTags, ...currentTurnInjected };
   const finalDirective = buildFinalDirective(preset, slots, mergedExtracted, settings);
   return {
     extractedTags: mergedExtracted,
-    injectedTags: mergedInjected,
+    injectedTags: finalInjectedTags,
     finalDirective,
     rawOutputs,
     elapsedMs: Date.now() - startedAt,

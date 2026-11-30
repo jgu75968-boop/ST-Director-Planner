@@ -27,6 +27,7 @@ import {
   executePresetPipeline,
   mergeDirectiveIntoCoreChat,
 } from '../src/planner-engine.js';
+import { sanitizeInjectedTagMap } from '../src/state-store.js';
 import {
   extractModelIdsFromResponse,
   normalizeBaseUrl,
@@ -428,6 +429,56 @@ assert.equal(
   detectExtensionFolderName('http://127.0.0.1:8000/scripts/extensions/third-party/ST-Director-Planner/src/updater.js'),
   'ST-Director-Planner',
 );
+
+// 5e. Cross-turn injectedTags MUST overwrite (never snowball/accumulate across turns) + legacy self-heal
+const studioPreset = createStudioDirectorPreset();
+const turn1 = await executePresetPipeline({
+  preset: studioPreset,
+  slots: { $U: 'U', $C: 'C', $1: '', $5: '', $7: '', $8: '第一轮输入' },
+  previousTags: {},
+  userName: '寒',
+  charName: '苏晴',
+  settings: defaultSettings,
+  callApi: async () => [
+    '<intent>第一轮意图</intent>',
+    '<staging>时空锚点：上午 9:24，实训中心前坪</staging>',
+    '<subtext>第一轮潜台词</subtext>',
+    '<beats>第一轮镜头</beats>',
+    '<forbid>第一轮红线，内容要足够长以满足最小字数校验的要求，避免触发重试分支影响单测速度与判断，这里补充一点场景和红线说明文字保证总长超过二百二十字符。</forbid>',
+    '<continuity>第一轮场记</continuity>',
+  ].join('\n'),
+});
+const turn2 = await executePresetPipeline({
+  preset: studioPreset,
+  slots: { $U: 'U', $C: 'C', $1: '', $5: '', $7: '', $8: '第二轮输入' },
+  previousTags: turn1.injectedTags,
+  userName: '寒',
+  charName: '苏晴',
+  settings: defaultSettings,
+  callApi: async msgs => {
+    const promptAll = msgs.map(m => m.content).join('\n');
+    assert.ok(promptAll.includes('上午 9:24'), 'Turn 2 must see turn 1 staging');
+    return [
+      '<intent>第二轮意图</intent>',
+      '<staging>时空锚点：上午 9:28，行政楼南侧花坛边</staging>',
+      '<subtext>第二轮潜台词</subtext>',
+      '<beats>第二轮镜头</beats>',
+      '<forbid>第二轮红线，同样保持足够长度以顺利通过最小字数检查，确保在单次调用里直接提取所有标签并验证跨轮状态只保留最新一轮而不是无限拼接旧轮次。</forbid>',
+      '<continuity>第二轮场记</continuity>',
+    ].join('\n');
+  },
+});
+assert.equal(turn2.injectedTags.staging, '时空锚点：上午 9:28，行政楼南侧花坛边', 'Turn 2 staging must replace turn 1, not append');
+assert.ok(!turn2.injectedTags.staging.includes('上午 9:24'), 'Turn 1 staging must not snowball into turn 2');
+assert.equal(turn2.injectedTags.continuity, '第二轮场记');
+
+const bloatedLegacy = {
+  staging: Array.from({ length: 12 }, (_, i) => `时空锚点：2031年8月8日 9:${10 + i}，位置#${i}\n${'细节描述'.repeat(80)}`).join('\n\n'),
+};
+const healed = sanitizeInjectedTagMap(bloatedLegacy, 1500);
+assert.ok(healed.staging.includes('位置#11'), 'Self-heal must preserve the newest turn block');
+assert.ok(!healed.staging.includes('位置#0'), 'Self-heal must drop old snowballed turns');
+assert.ok(healed.staging.length <= 1500);
 
 // 6. Open-source hygiene & mobile responsive layout guards
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

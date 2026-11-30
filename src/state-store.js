@@ -27,6 +27,47 @@ export function hashInputText(text) {
   return (h >>> 0).toString(16);
 }
 
+const MAX_SINGLE_INJECTED_TAG_CHARS = 3000;
+
+/**
+ * Self-heals legacy snowballed tag values saved before v1.4.1 by keeping only the most recent
+ * turn's block (trimmed cleanly at paragraph/header boundaries within the cap).
+ */
+export function sanitizeInjectedTagMap(tagMap, maxCharsPerTag = MAX_SINGLE_INJECTED_TAG_CHARS) {
+  if (!tagMap || typeof tagMap !== 'object') return {};
+  const cleaned = {};
+  for (const [k, rawVal] of Object.entries(tagMap)) {
+    const val = String(rawVal ?? '').trim();
+    if (!val) continue;
+    if (val.length <= maxCharsPerTag) {
+      cleaned[k] = val;
+      continue;
+    }
+
+    // If a repeated top-level marker (e.g. "时空锚点：" / "Day：" / "[剧情推进记录]") appears multiple times,
+    // keep only the last turn's segment.
+    const firstLine = val.split('\n')[0].trim();
+    const prefixMatch = firstLine.match(/^([^\s:：]{2,12}[：:]|\[[^\]]{2,16}\]|Day[：:])/);
+    if (prefixMatch) {
+      const marker = prefixMatch[1];
+      const lastIdx = val.lastIndexOf(`\n\n${marker}`);
+      if (lastIdx > 0) {
+        const tailBlock = val.slice(lastIdx + 2).trim();
+        if (tailBlock && tailBlock.length <= maxCharsPerTag) {
+          cleaned[k] = tailBlock;
+          continue;
+        }
+      }
+    }
+
+    // Fallback: keep the newest tail within maxCharsPerTag, snapping to a newline boundary
+    const sliced = val.slice(val.length - maxCharsPerTag);
+    const breakIdx = sliced.indexOf('\n\n');
+    cleaned[k] = (breakIdx > 0 && breakIdx < sliced.length * 0.5 ? sliced.slice(breakIdx + 2) : sliced).trim();
+  }
+  return cleaned;
+}
+
 /**
  * Finds the most recent planning record strictly before targetFloorIndex.
  * Automatically rewinds state when messages are deleted or chat branches change.
@@ -41,7 +82,7 @@ export function getPreviousInjectedTags(targetFloorIndex) {
     .sort((a, b) => b.floor - a.floor);
 
   if (!entries.length) return {};
-  return structuredClone(entries[0].rec.injectedTags);
+  return sanitizeInjectedTagMap(structuredClone(entries[0].rec.injectedTags));
 }
 
 export function getCachedPlanForFloor(targetFloorIndex, userInput) {
